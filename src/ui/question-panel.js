@@ -33,7 +33,7 @@ function createQuestionPanel(context, { title = '题目助手', onConnect, onRef
     const logs = element(document, 'div', { className: 'yixue-question-log', role: 'log', 'aria-label': '题目日志', 'aria-live': 'polite' });
     const summary = element(document, 'div', { className: 'yixue-question-summary', role: 'status', text: '等待处理题目' });
     const connectButton = button(document, '连接题库', () => Promise.resolve().then(() => (onConnect || connect)()).catch(error => appendLog(document, logs, error?.message || error, 'error')), { className: 'yixue-panel-button' });
-    const refresh = button(document, '刷新额度（免费）', async () => {
+    const refresh = button(document, '刷新额度', async () => {
         refresh.disabled = true;
         try { await (onRefresh ? onRefresh() : bank.refreshBalance({ force: true })); }
         catch (_) { appendLog(document, logs, '额度暂时无法刷新，请稍后重试。', 'error'); }

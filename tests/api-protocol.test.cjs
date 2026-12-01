@@ -94,10 +94,11 @@ test('malformed balances and stale account replies cannot overwrite the new acco
     await pending; assert.equal(f.bank.balanceState().data, null);
     f.values.set('shenchanranToken', 'invalid'); assert.match((await f.bank.refreshBalance()).error, /Token/);
 });
-test('AI capability refresh validates its zero-cost protocol and displays the model', async () => {
+test('AI capability refresh validates its zero-cost protocol without showing model or point cost', async () => {
     const f = fixture([{ body: { code: 'OK', cost: 0, protocol_version: '1', data: { ai } } }]);
     await Promise.all([f.bank.refreshCapabilities(), f.bank.refreshCapabilities()]);
-    assert.match(f.bank.capabilitiesLabel(), /glm-5.2.*5 积分/);
+    assert.equal(f.bank.capabilitiesLabel(), 'AI 可用');
+    assert.doesNotMatch(f.bank.capabilitiesLabel(), /默认模型|积分/);
     await f.bank.refreshCapabilities({ force: true }); assert.equal(f.requests.length, 1);
 });
 for (const status of [401, 403, 404, 429, 526]) test(`AI capability failure ${status} is recoverable`, async () => {

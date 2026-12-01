@@ -51,7 +51,7 @@ function createAccountView({ document, bank, settings, prefix, onConnect, onSave
         refresh.disabled = true;
         try { await refreshAccount({ force: true }); } catch (_) { error.textContent = '额度暂时无法刷新，请稍后重试。'; }
         finally { render(); }
-    }, { id: `${prefix}-refresh`, className: 'yx-refresh', 'aria-label': '刷新额度（免费）' });
+    }, { id: `${prefix}-refresh`, className: 'yx-refresh', 'aria-label': '刷新额度' });
     const membership = createMembershipView(document);
     const balanceField = element(document, 'div', { className: 'yx-account-field' }, [
         element(document, 'div', { className: 'yx-account-label' }, [element(document, 'span', { text: '题库账户' }), dashboard ? connect : state]),

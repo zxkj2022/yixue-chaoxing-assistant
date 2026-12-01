@@ -282,8 +282,7 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
         if (!getToken()) return '连接题库后可查看 AI 可用状态';
         if (!state.data) return state.error || (state.loading ? '正在获取 AI 可用状态…' : 'AI 可用状态尚未刷新');
         const ai = state.data;
-        return aiReasons[ai.disabled_reason] + (ai.effective_model ? '；默认模型：' + ai.effective_model : '')
-            + (ai.price_points !== null ? '；AI 参考答案每次 ' + ai.price_points + ' 积分' : '') + (state.error ? '（刷新失败，请重试）' : '');
+        return aiReasons[ai.disabled_reason] + (state.error ? '（刷新失败，请重试）' : '');
     };
     const refreshCapabilities = async ({ force = false } = {}) => {
         const token = getToken(), identity = currentBalanceIdentity();
@@ -729,7 +728,6 @@ const { createScriptGuard } = require('./core/script-guard');
 const { createUpdateChecker } = require('./core/updates');
 const { support } = require('./core/product');
 const showScriptConflict = require('./ui/conflict');
-const MOBILE_STUDY_UA = 'Mozilla/5.0 (Linux; Android 11; Pixel 5) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/116.0.0.0 Mobile Safari/537.36 com.chaoxing.mobile/ChaoXingStudy_6_3.2_android_phone_205_1';
 const restoreTargets = new WeakSet();
 const menuTargets = new WeakMap();
 
@@ -781,7 +779,9 @@ async function bootstrap({ restored = false } = {}) {
     const transport = createTransport({ base: location.origin, pageUrl: location.href, send: details => GM_xmlhttpRequest(details), createXhr: () => new XMLHttpRequest() });
     let releaseDashboardPage;
     if (route === 'dashboard') {
-        document.body.replaceChildren(); document.title = context.courseName + ' · 易学助手';
+        document.body.replaceChildren();
+        const safeName = context.courseName && !/\uFFFD/.test(context.courseName) ? context.courseName : '';
+        document.title = safeName ? safeName + ' · 易搜运行中' : '易搜运行中';
         releaseDashboardPage = prepareDashboardPage({ document, window });
     }
     const answerCache = createAnswerCache({ store });
@@ -865,7 +865,7 @@ async function bootstrap({ restored = false } = {}) {
             frame.onload = () => {
                 try {
                     if (!frame.contentDocument) throw new Error('无法读取章节测验，请在原页面处理。');
-                    if (frame.contentDocument.URL === 'about:blank' && !frame.srcdoc) return;
+                    if (frame.contentDocument.URL === 'about:blank') return;
                     finish(null, {
                         document: frame.contentDocument,
                         window: unwrapWindow(frame.contentWindow),
@@ -876,26 +876,7 @@ async function bootstrap({ restored = false } = {}) {
                 } catch (error) { finish(error); }
             };
             frame.onerror = () => finish(new Error('章节测验页面加载失败。'));
-            // 优先使用移动端 UA 拉取明文 HTML 注入 srcdoc（绕过 PC 加密字体并屏蔽阻塞弹窗），失败则回退直载
-            Promise.resolve().then(() => transport.request({
-                method: 'GET', url: target.href, timeout: 10000,
-                headers: { 'User-Agent': MOBILE_STUDY_UA, Referer: location.href },
-            }, { signal })).then(response => {
-                if (finished || signal?.aborted) return;
-                const html = String(response?.responseText || '');
-                if (html && /<html|<body|Py-mian1|TiMu|submitAction|noSubmit/i.test(html)) {
-                    const sanitized = html
-                        .replace(/<head([^>]*)>/i, `<head$1><base href="${target.href.replace(/"/g, '&quot;')}">`)
-                        .replace(/\bua\s*=\s*["']pc["']/gi, 'ua="app"')
-                        .replace(/\b(?:window\.)?alert\s*\(/g, 'void(')
-                        .replace(/\b(?:window\.)?confirm\s*\(/g, '(true||Boolean)(');
-                    frame.srcdoc = sanitized;
-                    return;
-                }
-                frame.src = target.href;
-            }).catch(() => {
-                if (!finished && !signal?.aborted) frame.src = target.href;
-            });
+            frame.src = target.href;
         });
     }
 
@@ -986,7 +967,8 @@ async function bootstrap({ restored = false } = {}) {
             if (running) return;
             running = true;
             bank.resume?.();
-            keepAlive.update({ enabled: settings.get('bgAudioKeepAlive', true), running: true });
+            const keepAliveEnabled = () => settings.get('keepAwake', true) === true && settings.get('bgAudioKeepAlive', true) === true;
+            keepAlive.update({ enabled: keepAliveEnabled(), running: true });
             lastController?.abort(); lastRunner = null; lastController = null;
             surface.setRemaining(null);
             surface.setProgress(0);
@@ -1007,12 +989,13 @@ async function bootstrap({ restored = false } = {}) {
                 if (challenge) { for (const key of ['doVideo', 'doDocument', 'doLive', 'doWork']) settings.set(key, true); surface.refreshSettings(); }
                 let backgroundNotified = false;
                 scope.listen(document, 'visibilitychange', () => {
-                    keepAlive.update({ enabled: settings.get('bgAudioKeepAlive', true), running: true });
+                    const active = keepAliveEnabled();
+                    keepAlive.update({ enabled: active, running: true });
                     if (document.hidden && !backgroundNotified) {
                         backgroundNotified = true;
-                        surface.log(settings.get('bgAudioKeepAlive', true)
-                            ? '页面已转入后台，已启用 Web Worker 计时与静音音频保活。'
-                            : '页面已转入后台，已启用 Web Worker 防节流计时；如需更强防休眠可在配置中开启“后台静音保活”。', 'info');
+                        surface.log(active
+                            ? '页面已转入后台，已启用后台保活防休眠。'
+                            : '页面已转入后台，已启用 Web Worker 防节流计时。', 'info');
                     }
                 });
                 const activity = createCourseActivity({ window, context, onConflict: event => {
@@ -1102,7 +1085,13 @@ async function bootstrap({ restored = false } = {}) {
             const controller = new AbortController(); activeController = controller;
             const workflow = createQuestionWorkflow({
                 bank, settings, transport, unsafeWindow: unwrapWindow(unsafeWindow), answerCache,
-                onLog: panel.log, onQuestionProgress: item => panel.setQuestionState?.(item),
+                onLog: panel.log,
+                onQuestionProgress: item => {
+                    panel.setQuestionState?.(item);
+                    if (item && Number.isFinite(item.index) && item.total) {
+                        state.textContent = '正在处理第 ' + (item.index + 1) + ' / ' + item.total + ' 题…';
+                    }
+                },
                 waitIfPaused: panel.waitIfPaused, onCollect: collection.send,
             });
             try {
@@ -1111,6 +1100,7 @@ async function bootstrap({ restored = false } = {}) {
                     const view = await require('./platform/exam-preview').prepareExamPreview(document, { signal: controller.signal, log: panel.log });
                     if (view.mode === 'unavailable') { state.textContent = '请先确认整卷预览已打开，再查询参考答案。'; return; }
                 }
+                state.textContent = '正在查询并填写当前页面参考答案…';
                 const result = route === 'exam'
                     ? await require('./questions/navigation').runQuestionPages(workflow, document, {
                         signal: controller.signal, waitIfPaused: panel.waitIfPaused,
@@ -1386,16 +1376,16 @@ function isCourseEnded(text) {
 
 function createBackgroundKeepAlive({ document, window, onStatus } = {}) {
     let enabled = false, running = false, disposed = false, audio = null, baseTitle = '';
-    const syncTitle = hidden => {
+    const isGarbled = text => !text || /\uFFFD/.test(text);
+    const syncTitle = () => {
         if (!document || !running) return;
-        const clean = String(document.title || '').replace(/^[🙈🙉]\s*/, '');
-        if (!baseTitle) baseTitle = clean;
-        document.title = (hidden ? '🙈 ' : '🙉 ') + (clean || baseTitle);
+        const current = String(document.title || '').trim();
+        if (!baseTitle && current && current !== '易搜运行中' && !isGarbled(current)) baseTitle = current;
+        document.title = '易搜运行中';
     };
     const restoreTitle = () => {
         if (!document) return;
-        const clean = String(document.title || '').replace(/^[🙈🙉]\s*/, '');
-        if (clean) document.title = clean;
+        if (baseTitle && !isGarbled(baseTitle)) document.title = baseTitle;
         baseTitle = '';
     };
     const stopAudio = () => {
@@ -1406,8 +1396,8 @@ function createBackgroundKeepAlive({ document, window, onStatus } = {}) {
         if (disposed || !document) return;
         if (!running) { stopAudio(); restoreTitle(); return; }
         const hidden = Boolean(document.hidden);
+        syncTitle();
         if (!enabled) { stopAudio(); return; }
-        syncTitle(hidden);
         if (hidden) {
             try {
                 if (!audio && typeof window?.Audio === 'function') {
@@ -4536,7 +4526,7 @@ const { decodeFontCopy } = require('./font-codec.js');
 
 const ROOT_SELECTOR = '.TiMu, .noSplitBx, .Py-mian1, .questionLi, [data-question-id], .question-item';
 const TITLE_SELECTOR = '.fontLabel, .Zy_TItle, .mark_name, .Py-m1-title, .question-title, .question-stem, .stem';
-const OMIT_SELECTOR = 'script,style,noscript,input,textarea,select,button,[hidden],.answer,.analysis,.answer-analysis,.Py_answer,.mark_answer,.rightAnswer,.correctAnswer,.right-answer,.correct-answer,.grading-result';
+const OMIT_SELECTOR = 'script,style,noscript,input,textarea,select,button,[hidden],.answer,.analysis,.answer-analysis,.Py_answer,.mark_answer,.rightAnswer,.correctAnswer,.right-answer,.correct-answer,.grading-result,.mark_btn,.markBtn,.signBtn,.mark_sign,.sign_btn,.question-mark,.mark_flag,.mark_icon,.markTip';
 function isHiddenNoise(node) {
     if (!node || node.nodeType !== 1) return false;
     if (node.matches(OMIT_SELECTOR)) return true;
@@ -4665,8 +4655,11 @@ function hasEncryptedFont(element) {
 
 function cleanTitle(value) {
     return String(value || '')
+        .replace(/^\s*(?:⚑\s*)?(?:已)?标记\s+/u, '')
         .replace(/^\s*(?:第\s*[\d一二三四五六七八九十百零〇]+\s*题\s*[:：.、]?|[（(【[]?\s*[\d一二三四五六七八九十百零〇]+\s*[）)】\].、．:：])\s*/, '')
         .replace(/^\s*[（(【[]\s*(?:单选题?|多选题?|判断题?|填空题?|简答题?|名词解释|论述题?|计算题?|连线题?|完形填空|阅读理解)\s*[,，、]?\s*(?:\d+(?:\.\d+)?\s*(?:分|points?))?\s*[）)】\]]\s*/i, '')
+        .replace(/^\s*(?:⚑\s*)?(?:已)?标记\s+/u, '')
+        .replace(/\s+(?:⚑\s*)?(?:已)?标记\s*$/u, '')
         .trim();
 }
 
@@ -5812,7 +5805,7 @@ function createAccountView({ document, bank, settings, prefix, onConnect, onSave
         refresh.disabled = true;
         try { await refreshAccount({ force: true }); } catch (_) { error.textContent = '额度暂时无法刷新，请稍后重试。'; }
         finally { render(); }
-    }, { id: `${prefix}-refresh`, className: 'yx-refresh', 'aria-label': '刷新额度（免费）' });
+    }, { id: `${prefix}-refresh`, className: 'yx-refresh', 'aria-label': '刷新额度' });
     const membership = createMembershipView(document);
     const balanceField = element(document, 'div', { className: 'yx-account-field' }, [
         element(document, 'div', { className: 'yx-account-label' }, [element(document, 'span', { text: '题库账户' }), dashboard ? connect : state]),
@@ -5907,6 +5900,11 @@ function prepareDashboardPage({ document, window }) {
     for (const node of Array.from(document.head?.querySelectorAll('link[rel="stylesheet"],meta[http-equiv="refresh" i],style:not([data-yixue-ui-style]):not([data-yixue-dashboard-page-style])') || [])) {
         removedHead.push(node);
         node.remove();
+    }
+    if (document.head && !document.head.querySelector('meta[charset]')) {
+        const charset = document.createElement('meta');
+        charset.setAttribute('charset', 'utf-8');
+        document.head.prepend(charset);
     }
     const style = document.createElement('style');
     style.dataset.yixueDashboardPageStyle = '';
@@ -6322,11 +6320,15 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
         awakeStatus.textContent = ({ idle: '任务开始后自动保持亮屏', disabled: '保持亮屏已关闭', requesting: '正在申请保持亮屏…', active: '已保持亮屏', background: '已切到后台，返回页面后恢复亮屏', unavailable: '浏览器不支持保持亮屏，请手动延长自动锁屏时间', blocked: '保持亮屏未获允许，请保持页面在前台', released: '系统已释放亮屏保护，返回页面后重试' })[state];
     } });
     const keepAwake = element(document, 'input', { id: 'yixue-option-keepAwake', type: 'checkbox', checked: settings.get('keepAwake', true) === true });
-    keepAwake.addEventListener('change', () => { settings.set('keepAwake', keepAwake.checked); screenAwake.update({ enabled: keepAwake.checked }); });
+    keepAwake.addEventListener('change', () => {
+        settings.set('keepAwake', keepAwake.checked);
+        settings.set('bgAudioKeepAlive', keepAwake.checked);
+        screenAwake.update({ enabled: keepAwake.checked });
+    });
     const awakeOption = element(document, 'div', { className: 'yixue-awake-option' }, [
         element(document, 'label', { className: 'yixue-answer-option', htmlFor: keepAwake.id }, [keepAwake, element(document, 'span', {}, [
-            element(document, 'strong', { text: '运行时保持亮屏' }),
-            element(document, 'small', { text: '仅前台运行时生效，切后台或锁屏仍可能暂停。' }), awakeStatus,
+            element(document, 'strong', { text: '运行时保持亮屏与后台保活' }),
+            awakeStatus,
         ])]),
     ]);
     let running = false, runController = null, runTimer = null, nightNotice = null;
@@ -6406,8 +6408,6 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
     const threshold = numericField('yixue-answer-threshold', '最低答案匹配率', settings.get('vgqtlv', 85), 0, 100, 1, '%');
     const autoSubmit = element(document, 'input', { id: 'yixue-option-autoSubmit', type: 'checkbox' });
     autoSubmit.addEventListener('change', () => settings.set('autoSubmit', autoSubmit.checked));
-    const bgAudio = element(document, 'input', { id: 'yixue-option-bgAudio', type: 'checkbox', checked: settings.get('bgAudioKeepAlive', true) === true });
-    bgAudio.addEventListener('change', () => settings.set('bgAudioKeepAlive', bgAudio.checked));
     const healthHint = element(document, 'small', { className: 'yixue-save-hint', text: '' });
     const checkHealth = button(document, '检测官方题库连通性', async () => {
         checkHealth.disabled = true; healthHint.textContent = '正在检测 https://api.sanzwk.com …';
@@ -6417,16 +6417,7 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
         } catch (_) { healthHint.textContent = '题库连通检测失败'; }
         finally { checkHealth.disabled = false; }
     }, { className: 'yx-refresh' });
-    const advancedPanel = element(document, 'details', { className: 'yixue-advanced-box' }, [
-        element(document, 'summary', { text: '高级设置（后台保活 / 线路检测）' }),
-        element(document, 'div', { className: 'yixue-answer-options' }, [
-            element(document, 'label', { className: 'yixue-answer-option', htmlFor: bgAudio.id }, [bgAudio, element(document, 'span', {}, [
-                element(document, 'strong', { text: '后台静音保活' }),
-                element(document, 'small', { text: '默认开启。切后台或最小化时播放极轻静音音频，配合 Web Worker 防止标签页被浏览器休眠。' }),
-            ])]),
-            element(document, 'div', { className: 'yx-input-row' }, [checkHealth, healthHint]),
-        ]),
-    ]);
+    const healthRow = element(document, 'div', { className: 'yx-input-row' }, [checkHealth, healthHint]);
     const answerOptions = element(document, 'div', { className: 'yixue-answer-options' }, [
         element(document, 'label', { className: 'yixue-answer-option', htmlFor: autoSubmit.id }, [autoSubmit,
             element(document, 'span', {}, [
@@ -6446,7 +6437,7 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
         if (savedSpeed > 2) notice.sheet.append(element(document, 'p', { className: 'yx-notice-warning', text: '2倍速以上可能会导致学习进度清零' }));
         notice.sheet.append(element(document, 'p', { className: 'yx-body-copy', text: '当前视频将在下一次进度上报时直接按设定倍速应用。' }), button(document, '确定', () => notice.close(), { className: 'yx-button yx-primary' }));
     }, { id: 'yixue-save-settings', className: 'btn btn-success' });
-    config.body.append(account.element, fields, answerOptions, advancedPanel, element(document, 'div', { className: 'yixue-save-row' }, [saveConfig, saveStatus]));
+    config.body.append(account.element, fields, answerOptions, healthRow, element(document, 'div', { className: 'yixue-save-row' }, [saveConfig, saveStatus]));
     controls.append(tasks.element, config.element);
     const progressCard = card('任务进度');
     progressCard.element.classList.add('yixue-overview');
@@ -7186,7 +7177,7 @@ function createQuestionPanel(context, { title = '题目助手', onConnect, onRef
     const logs = element(document, 'div', { className: 'yixue-question-log', role: 'log', 'aria-label': '题目日志', 'aria-live': 'polite' });
     const summary = element(document, 'div', { className: 'yixue-question-summary', role: 'status', text: '等待处理题目' });
     const connectButton = button(document, '连接题库', () => Promise.resolve().then(() => (onConnect || connect)()).catch(error => appendLog(document, logs, error?.message || error, 'error')), { className: 'yixue-panel-button' });
-    const refresh = button(document, '刷新额度（免费）', async () => {
+    const refresh = button(document, '刷新额度', async () => {
         refresh.disabled = true;
         try { await (onRefresh ? onRefresh() : bank.refreshBalance({ force: true })); }
         catch (_) { appendLog(document, logs, '额度暂时无法刷新，请稍后重试。', 'error'); }

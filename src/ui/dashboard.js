@@ -80,11 +80,15 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
         awakeStatus.textContent = ({ idle: '任务开始后自动保持亮屏', disabled: '保持亮屏已关闭', requesting: '正在申请保持亮屏…', active: '已保持亮屏', background: '已切到后台，返回页面后恢复亮屏', unavailable: '浏览器不支持保持亮屏，请手动延长自动锁屏时间', blocked: '保持亮屏未获允许，请保持页面在前台', released: '系统已释放亮屏保护，返回页面后重试' })[state];
     } });
     const keepAwake = element(document, 'input', { id: 'yixue-option-keepAwake', type: 'checkbox', checked: settings.get('keepAwake', true) === true });
-    keepAwake.addEventListener('change', () => { settings.set('keepAwake', keepAwake.checked); screenAwake.update({ enabled: keepAwake.checked }); });
+    keepAwake.addEventListener('change', () => {
+        settings.set('keepAwake', keepAwake.checked);
+        settings.set('bgAudioKeepAlive', keepAwake.checked);
+        screenAwake.update({ enabled: keepAwake.checked });
+    });
     const awakeOption = element(document, 'div', { className: 'yixue-awake-option' }, [
         element(document, 'label', { className: 'yixue-answer-option', htmlFor: keepAwake.id }, [keepAwake, element(document, 'span', {}, [
-            element(document, 'strong', { text: '运行时保持亮屏' }),
-            element(document, 'small', { text: '仅前台运行时生效，切后台或锁屏仍可能暂停。' }), awakeStatus,
+            element(document, 'strong', { text: '运行时保持亮屏与后台保活' }),
+            awakeStatus,
         ])]),
     ]);
     let running = false, runController = null, runTimer = null, nightNotice = null;
@@ -164,8 +168,6 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
     const threshold = numericField('yixue-answer-threshold', '最低答案匹配率', settings.get('vgqtlv', 85), 0, 100, 1, '%');
     const autoSubmit = element(document, 'input', { id: 'yixue-option-autoSubmit', type: 'checkbox' });
     autoSubmit.addEventListener('change', () => settings.set('autoSubmit', autoSubmit.checked));
-    const bgAudio = element(document, 'input', { id: 'yixue-option-bgAudio', type: 'checkbox', checked: settings.get('bgAudioKeepAlive', true) === true });
-    bgAudio.addEventListener('change', () => settings.set('bgAudioKeepAlive', bgAudio.checked));
     const healthHint = element(document, 'small', { className: 'yixue-save-hint', text: '' });
     const checkHealth = button(document, '检测官方题库连通性', async () => {
         checkHealth.disabled = true; healthHint.textContent = '正在检测 https://api.sanzwk.com …';
@@ -175,16 +177,7 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
         } catch (_) { healthHint.textContent = '题库连通检测失败'; }
         finally { checkHealth.disabled = false; }
     }, { className: 'yx-refresh' });
-    const advancedPanel = element(document, 'details', { className: 'yixue-advanced-box' }, [
-        element(document, 'summary', { text: '高级设置（后台保活 / 线路检测）' }),
-        element(document, 'div', { className: 'yixue-answer-options' }, [
-            element(document, 'label', { className: 'yixue-answer-option', htmlFor: bgAudio.id }, [bgAudio, element(document, 'span', {}, [
-                element(document, 'strong', { text: '后台静音保活' }),
-                element(document, 'small', { text: '默认开启。切后台或最小化时播放极轻静音音频，配合 Web Worker 防止标签页被浏览器休眠。' }),
-            ])]),
-            element(document, 'div', { className: 'yx-input-row' }, [checkHealth, healthHint]),
-        ]),
-    ]);
+    const healthRow = element(document, 'div', { className: 'yx-input-row' }, [checkHealth, healthHint]);
     const answerOptions = element(document, 'div', { className: 'yixue-answer-options' }, [
         element(document, 'label', { className: 'yixue-answer-option', htmlFor: autoSubmit.id }, [autoSubmit,
             element(document, 'span', {}, [
@@ -204,7 +197,7 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
         if (savedSpeed > 2) notice.sheet.append(element(document, 'p', { className: 'yx-notice-warning', text: '2倍速以上可能会导致学习进度清零' }));
         notice.sheet.append(element(document, 'p', { className: 'yx-body-copy', text: '当前视频将在下一次进度上报时直接按设定倍速应用。' }), button(document, '确定', () => notice.close(), { className: 'yx-button yx-primary' }));
     }, { id: 'yixue-save-settings', className: 'btn btn-success' });
-    config.body.append(account.element, fields, answerOptions, advancedPanel, element(document, 'div', { className: 'yixue-save-row' }, [saveConfig, saveStatus]));
+    config.body.append(account.element, fields, answerOptions, healthRow, element(document, 'div', { className: 'yixue-save-row' }, [saveConfig, saveStatus]));
     controls.append(tasks.element, config.element);
     const progressCard = card('任务进度');
     progressCard.element.classList.add('yixue-overview');

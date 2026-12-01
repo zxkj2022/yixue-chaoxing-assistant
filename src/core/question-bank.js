@@ -180,8 +180,7 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
         if (!getToken()) return '连接题库后可查看 AI 可用状态';
         if (!state.data) return state.error || (state.loading ? '正在获取 AI 可用状态…' : 'AI 可用状态尚未刷新');
         const ai = state.data;
-        return aiReasons[ai.disabled_reason] + (ai.effective_model ? '；默认模型：' + ai.effective_model : '')
-            + (ai.price_points !== null ? '；AI 参考答案每次 ' + ai.price_points + ' 积分' : '') + (state.error ? '（刷新失败，请重试）' : '');
+        return aiReasons[ai.disabled_reason] + (state.error ? '（刷新失败，请重试）' : '');
     };
     const refreshCapabilities = async ({ force = false } = {}) => {
         const token = getToken(), identity = currentBalanceIdentity();

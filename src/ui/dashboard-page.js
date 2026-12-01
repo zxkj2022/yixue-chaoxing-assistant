@@ -13,6 +13,11 @@ function prepareDashboardPage({ document, window }) {
         removedHead.push(node);
         node.remove();
     }
+    if (document.head && !document.head.querySelector('meta[charset]')) {
+        const charset = document.createElement('meta');
+        charset.setAttribute('charset', 'utf-8');
+        document.head.prepend(charset);
+    }
     const style = document.createElement('style');
     style.dataset.yixueDashboardPageStyle = '';
     style.textContent = `

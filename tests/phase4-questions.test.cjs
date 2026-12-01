@@ -63,4 +63,19 @@ test('daily study time tracker, course-ended detector, and default settings beha
     assert.equal(defaults.bgAudioKeepAlive, true);
     assert.equal('forcePlayrate' in defaults, false);
     assert.equal(defaults.localDaemonEnabled, false);
+
+    const { createBackgroundKeepAlive } = require('../src/core/keep-alive');
+    const listeners = new Map();
+    const fakeDoc = {
+        title: '\uFFFD\uFFFD\uFFFD\uFFFD',
+        hidden: false,
+        addEventListener: (e, fn) => listeners.set(e, fn),
+        removeEventListener: e => listeners.delete(e),
+    };
+    const ka = createBackgroundKeepAlive({ document: fakeDoc, window: {} });
+    ka.update({ enabled: true, running: true });
+    assert.equal(fakeDoc.title, '易搜运行中');
+    ka.update({ running: false });
+    assert.equal(fakeDoc.title, '易搜运行中');
+    ka.destroy();
 });

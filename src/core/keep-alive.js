@@ -17,16 +17,16 @@ function isCourseEnded(text) {
 
 function createBackgroundKeepAlive({ document, window, onStatus } = {}) {
     let enabled = false, running = false, disposed = false, audio = null, baseTitle = '';
-    const syncTitle = hidden => {
+    const isGarbled = text => !text || /\uFFFD/.test(text);
+    const syncTitle = () => {
         if (!document || !running) return;
-        const clean = String(document.title || '').replace(/^[🙈🙉]\s*/, '');
-        if (!baseTitle) baseTitle = clean;
-        document.title = (hidden ? '🙈 ' : '🙉 ') + (clean || baseTitle);
+        const current = String(document.title || '').trim();
+        if (!baseTitle && current && current !== '易搜运行中' && !isGarbled(current)) baseTitle = current;
+        document.title = '易搜运行中';
     };
     const restoreTitle = () => {
         if (!document) return;
-        const clean = String(document.title || '').replace(/^[🙈🙉]\s*/, '');
-        if (clean) document.title = clean;
+        if (baseTitle && !isGarbled(baseTitle)) document.title = baseTitle;
         baseTitle = '';
     };
     const stopAudio = () => {
@@ -37,8 +37,8 @@ function createBackgroundKeepAlive({ document, window, onStatus } = {}) {
         if (disposed || !document) return;
         if (!running) { stopAudio(); restoreTitle(); return; }
         const hidden = Boolean(document.hidden);
+        syncTitle();
         if (!enabled) { stopAudio(); return; }
-        syncTitle(hidden);
         if (hidden) {
             try {
                 if (!audio && typeof window?.Audio === 'function') {

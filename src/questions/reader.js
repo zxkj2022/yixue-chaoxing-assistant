@@ -6,7 +6,7 @@ const { decodeFontCopy } = require('./font-codec.js');
 
 const ROOT_SELECTOR = '.TiMu, .noSplitBx, .Py-mian1, .questionLi, [data-question-id], .question-item';
 const TITLE_SELECTOR = '.fontLabel, .Zy_TItle, .mark_name, .Py-m1-title, .question-title, .question-stem, .stem';
-const OMIT_SELECTOR = 'script,style,noscript,input,textarea,select,button,[hidden],.answer,.analysis,.answer-analysis,.Py_answer,.mark_answer,.rightAnswer,.correctAnswer,.right-answer,.correct-answer,.grading-result';
+const OMIT_SELECTOR = 'script,style,noscript,input,textarea,select,button,[hidden],.answer,.analysis,.answer-analysis,.Py_answer,.mark_answer,.rightAnswer,.correctAnswer,.right-answer,.correct-answer,.grading-result,.mark_btn,.markBtn,.signBtn,.mark_sign,.sign_btn,.question-mark,.mark_flag,.mark_icon,.markTip';
 function isHiddenNoise(node) {
     if (!node || node.nodeType !== 1) return false;
     if (node.matches(OMIT_SELECTOR)) return true;
@@ -135,8 +135,11 @@ function hasEncryptedFont(element) {
 
 function cleanTitle(value) {
     return String(value || '')
+        .replace(/^\s*(?:⚑\s*)?(?:已)?标记\s+/u, '')
         .replace(/^\s*(?:第\s*[\d一二三四五六七八九十百零〇]+\s*题\s*[:：.、]?|[（(【[]?\s*[\d一二三四五六七八九十百零〇]+\s*[）)】\].、．:：])\s*/, '')
         .replace(/^\s*[（(【[]\s*(?:单选题?|多选题?|判断题?|填空题?|简答题?|名词解释|论述题?|计算题?|连线题?|完形填空|阅读理解)\s*[,，、]?\s*(?:\d+(?:\.\d+)?\s*(?:分|points?))?\s*[）)】\]]\s*/i, '')
+        .replace(/^\s*(?:⚑\s*)?(?:已)?标记\s+/u, '')
+        .replace(/\s+(?:⚑\s*)?(?:已)?标记\s*$/u, '')
         .trim();
 }
 
