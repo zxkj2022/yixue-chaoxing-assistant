@@ -74,8 +74,54 @@ test('daily study time tracker, course-ended detector, and default settings beha
     };
     const ka = createBackgroundKeepAlive({ document: fakeDoc, window: {} });
     ka.update({ enabled: true, running: true });
-    assert.equal(fakeDoc.title, '易搜运行中');
+    assert.equal(fakeDoc.title, '简易学习中');
     ka.update({ running: false });
-    assert.equal(fakeDoc.title, '易搜运行中');
+    assert.equal(fakeDoc.title, '简易学习中');
     ka.destroy();
+});
+
+test('local completed-task cache skips already-confirmed tasks on restart except in challenge mode', async () => {
+    const { createTaskCache } = require('../src/core/task-cache');
+    const { createCourseRunner } = require('../src/platform/course-engine');
+    const storeMap = new Map();
+    const store = { read: (k, f) => storeMap.has(k) ? storeMap.get(k) : f, write: (k, v) => storeMap.set(k, v) };
+    const taskCache = createTaskCache({ store });
+    const meta = { uid: '404', courseId: '101', classId: '202', chapterId: '1', taskId: 'video:job-1', type: 'video', name: '演示视频' };
+    assert.equal(taskCache.has(meta), false);
+    taskCache.mark(meta);
+    assert.equal(taskCache.has(meta), true);
+
+    const events = [];
+    let videoCalls = 0;
+    const runner = createCourseRunner({
+        context: { origin: 'https://mooc1.chaoxing.com', courseId: '101', classId: '202', uid: '404' },
+        settings: { get: (k, f) => k === 'doVideo' ? true : f },
+        emit: event => events.push(event),
+        wait: async () => {},
+        taskCache,
+        transport: {
+            request: async details => {
+                const url = new URL(details.url);
+                if (url.pathname === '/mycourse/studentstudycourselist') {
+                    return { status: 200, responseText: '<div id="cur1"><span class="posCatalog_name">第一章</span><span class="jobUnfinishCount">1</span></div>' };
+                }
+                if (url.pathname === '/knowledge/cards') {
+                    return {
+                        status: 200,
+                        responseText: url.searchParams.get('num') === '0'
+                            ? '<script>mArg=' + JSON.stringify({ defaults: {}, attachments: [{ type: 'video', job: true, jobid: 'job-1', property: { name: '演示视频', objectid: 'obj-1' } }] }) + ';</script>'
+                            : '<script>mArg=$mArg;</script>',
+                    };
+                }
+                videoCalls++;
+                return { status: 200, responseText: '{}' };
+            },
+        },
+    });
+    const summary = await runner.run();
+    assert.equal(summary.confirmed, 1);
+    assert.equal(videoCalls, 0);
+    assert.ok(events.some(e => e.type === 'log' && /命中本地已完成缓存，自动跳过/.test(e.message)));
+    assert.equal(taskCache.clearCourse({ uid: '404', courseId: '101', classId: '202' }), 1);
+    assert.equal(taskCache.has(meta), false);
 });

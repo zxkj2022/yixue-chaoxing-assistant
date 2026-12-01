@@ -8,8 +8,8 @@
 // @antifeature   payment 脚本本身免费使用，题库查询及 AI 服务可能收费，具体以题库积分或会员套餐规则为准；可关闭答题功能。
 // @supportURL    https://scriptcat.org/zh-CN/script-show-page/8747/issue
 // @homepageURL   https://www.yxzs.love/
-// @updateURL     https://raw.githubusercontent.com/zxkj2022/yixue-chaoxing-assistant/main/dist/%E6%98%93%E5%AD%A6%E8%B6%85%E6%98%9F%E5%AD%A6%E4%B9%A0%E9%80%9A%E5%8A%A9%E6%89%8B.meta.js
-// @downloadURL   https://raw.githubusercontent.com/zxkj2022/yixue-chaoxing-assistant/main/dist/%E6%98%93%E5%AD%A6%E8%B6%85%E6%98%9F%E5%AD%A6%E4%B9%A0%E9%80%9A%E5%8A%A9%E6%89%8B.user.js
+// @updateURL     https://yixue.zy1314520.eu.org/yixue.meta.js
+// @downloadURL   https://yixue.zy1314520.eu.org/yixue.user.js
 // @icon          https://www.yxzs.love/assets/yixue-logo.png?v=20261028
 // @icon64        https://www.yxzs.love/assets/yixue-logo.png?v=20261028
 // @run-at        document-end
@@ -68,7 +68,7 @@
 // @connect       polymas.com
 // @connect       api.sanzwk.com
 // @connect       tk.sanzwk.com
-// @connect       raw.githubusercontent.com
+// @connect       yixue.zy1314520.eu.org
 // @connect       127.0.0.1
 // @connect       localhost
 // @connect       ahmu.edu.cn
@@ -713,6 +713,7 @@ const { createCollection } = require('./core/collection');
 const { toText, abortError, disposableScope, unwrapWindow } = require('./core/primitives');
 const { createBackgroundKeepAlive, createStudyTimeTracker, isCourseEnded } = require('./core/keep-alive');
 const { createAnswerCache } = require('./core/answer-cache');
+const { createTaskCache } = require('./core/task-cache');
 const { createUi } = require('./ui/index');
 const prepareDashboardPage = require('./ui/dashboard-page');
 const { createCourseRunner } = require('./platform/course-engine');
@@ -781,10 +782,11 @@ async function bootstrap({ restored = false } = {}) {
     if (route === 'dashboard') {
         document.body.replaceChildren();
         const safeName = context.courseName && !/\uFFFD/.test(context.courseName) ? context.courseName : '';
-        document.title = safeName ? safeName + ' · 易搜运行中' : '易搜运行中';
+        document.title = safeName ? safeName + ' · 简易学习中' : '简易学习中';
         releaseDashboardPage = prepareDashboardPage({ document, window });
     }
     const answerCache = createAnswerCache({ store });
+    const taskCache = createTaskCache({ store });
     collection = createCollection({ bank, store, collect: collectQuestions, document, hostname: location.hostname });
     const updates = createUpdateChecker({ request: details => GM_xmlhttpRequest(details), store });
     lifetime.add(() => updates.destroy());
@@ -1031,7 +1033,7 @@ async function bootstrap({ restored = false } = {}) {
                     run: (page, options) => createQuestionWorkflow({ bank, settings, transport, unsafeWindow: unwrapWindow(page.defaultView || unsafeWindow), answerCache, onLog: (message, tone) => surface.log(message, tone), onCollect: collection.send }).run(page, options),
                 };
                 await activity.runExclusive(async () => {
-                    const runner = createCourseRunner({ context, transport, settings, bank, questions, emit, prepareVideoSession: course => prepareVideoSession(document, course), recordStudyMinutes, daemonRequest });
+                    const runner = createCourseRunner({ context, transport, settings, bank, questions, emit, prepareVideoSession: course => prepareVideoSession(document, course), recordStudyMinutes, daemonRequest, taskCache });
                     await runner.run({ challenge, signal: controller.signal });
                     lastRunner = runner; lastController = controller;
                 });
@@ -1380,8 +1382,8 @@ function createBackgroundKeepAlive({ document, window, onStatus } = {}) {
     const syncTitle = () => {
         if (!document || !running) return;
         const current = String(document.title || '').trim();
-        if (!baseTitle && current && current !== '易搜运行中' && !isGarbled(current)) baseTitle = current;
-        document.title = '易搜运行中';
+        if (!baseTitle && current && current !== '简易学习中' && !isGarbled(current)) baseTitle = current;
+        document.title = '简易学习中';
     };
     const restoreTitle = () => {
         if (!document) return;
@@ -1671,6 +1673,7 @@ module.exports = {
     support: '有任何使用疑问可以加入 QQ 群反馈，QQ群：952042950。',
     scriptRule: '请仅启用本脚本，禁止与其他网课脚本同时运行，以免重复查题或互相控制播放器。',
     scriptcatURL: 'https://scriptcat.org/zh-CN/script-show-page/8747',
+    updateHomeURL: 'https://yixue.zy1314520.eu.org/',
 };
 },
 
@@ -1938,6 +1941,77 @@ function createSettings({ read, write }) {
 module.exports = { createSettings, defaults };
 },
 
+"core/task-cache.js": function (module, exports, require) {
+'use strict';
+
+const STORAGE_KEY = 'yixueCompletedTasksV1';
+const MAX_ENTRIES = 2000;
+const TTL_MS = 7 * 24 * 3600 * 1000;
+
+function cacheKey({ uid = '', courseId = '', classId = '', chapterId = '', taskId = '' } = {}) {
+    if (!courseId || !chapterId || !taskId) return '';
+    return [uid || 'u', courseId, classId || '', chapterId, taskId].map(v => String(v).trim()).join(':');
+}
+
+function createTaskCache({ store, now = Date.now } = {}) {
+    const readMap = () => {
+        try {
+            const raw = store?.read?.(STORAGE_KEY, {});
+            return raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...raw } : {};
+        } catch (_) { return {}; }
+    };
+    const writeMap = data => {
+        try { store?.write?.(STORAGE_KEY, data); } catch (_) {}
+    };
+    return {
+        has(meta) {
+            const key = cacheKey(meta);
+            if (!key) return false;
+            const map = readMap();
+            const entry = map[key];
+            if (!entry || typeof entry.doneAt !== 'number') return false;
+            if (now() - entry.doneAt > TTL_MS) {
+                delete map[key];
+                writeMap(map);
+                return false;
+            }
+            return true;
+        },
+        mark(meta) {
+            const key = cacheKey(meta);
+            if (!key) return false;
+            const current = now();
+            const map = readMap();
+            map[key] = {
+                doneAt: current,
+                type: String(meta.type || ''),
+                name: String(meta.name || '').slice(0, 120),
+            };
+            const valid = Object.entries(map).filter(([, item]) => item && typeof item.doneAt === 'number' && current - item.doneAt <= TTL_MS);
+            if (valid.length > MAX_ENTRIES) {
+                valid.sort((a, b) => b[1].doneAt - a[1].doneAt);
+                valid.length = MAX_ENTRIES;
+            }
+            writeMap(Object.fromEntries(valid));
+            return true;
+        },
+        clearCourse({ uid = '', courseId = '', classId = '' } = {}) {
+            if (!courseId) return 0;
+            const prefix = [uid || 'u', courseId, classId || ''].map(v => String(v).trim()).join(':') + ':';
+            const map = readMap();
+            let removed = 0;
+            for (const key of Object.keys(map)) {
+                if (key.startsWith(prefix)) { delete map[key]; removed++; }
+            }
+            if (removed) writeMap(map);
+            return removed;
+        },
+    };
+}
+
+module.exports = { createTaskCache, cacheKey, STORAGE_KEY, MAX_ENTRIES, TTL_MS };
+},
+
 "core/updates.js": function (module, exports, require) {
 'use strict';
 const { metadata } = require('./product');
@@ -2058,8 +2132,8 @@ module.exports = {
     ],
     "supportURL": "https://scriptcat.org/zh-CN/script-show-page/8747/issue",
     "homepageURL": "https://www.yxzs.love/",
-    "updateURL": "https://raw.githubusercontent.com/zxkj2022/yixue-chaoxing-assistant/main/dist/%E6%98%93%E5%AD%A6%E8%B6%85%E6%98%9F%E5%AD%A6%E4%B9%A0%E9%80%9A%E5%8A%A9%E6%89%8B.meta.js",
-    "downloadURL": "https://raw.githubusercontent.com/zxkj2022/yixue-chaoxing-assistant/main/dist/%E6%98%93%E5%AD%A6%E8%B6%85%E6%98%9F%E5%AD%A6%E4%B9%A0%E9%80%9A%E5%8A%A9%E6%89%8B.user.js",
+    "updateURL": "https://yixue.zy1314520.eu.org/yixue.meta.js",
+    "downloadURL": "https://yixue.zy1314520.eu.org/yixue.user.js",
     "icon": "https://www.yxzs.love/assets/yixue-logo.png?v=20261028",
     "icon64": "https://www.yxzs.love/assets/yixue-logo.png?v=20261028",
     "run-at": "document-end",
@@ -2123,7 +2197,7 @@ module.exports = {
         "polymas.com",
         "api.sanzwk.com",
         "tk.sanzwk.com",
-        "raw.githubusercontent.com",
+        "yixue.zy1314520.eu.org",
         "127.0.0.1",
         "localhost",
         "ahmu.edu.cn",
@@ -2407,7 +2481,7 @@ function taskIdentity(task) {
     return id ? task.type + ':' + (task.type === 'workid' ? String(id).replace(/^work-/, '') : String(id)) : '';
 }
 
-function createCourseRunner({ context, transport, settings, bank, questions, emit = () => {}, wait = delay, now = Date.now, prepareVideoSession, recordStudyMinutes, daemonRequest }) {
+function createCourseRunner({ context, transport, settings, bank, questions, emit = () => {}, wait = delay, now = Date.now, prepareVideoSession, recordStudyMinutes, daemonRequest, taskCache }) {
     let running = false, currentCheck = null, refreshFlight = null;
     const log = (message, tone = 'info', key) => emit({ type: 'log', message, tone, ...(key ? { key } : {}) });
     const progress = percent => emit({ type: 'progress', percent });
@@ -2553,6 +2627,8 @@ function createCourseRunner({ context, transport, settings, bank, questions, emi
             const confirmOutcome = (chapter, outcome) => {
                 if (outcome.result === 'confirmed') return;
                 summary[outcome.result]--; summary.confirmed++; outcome.result = 'confirmed';
+                const doneId = taskIdentity(outcome.task);
+                if (doneId) taskCache?.mark?.({ uid: context.uid, courseId: context.courseId, classId: context.classId, chapterId: chapter.id, taskId: doneId, type: outcome.task?.type, name: outcome.name });
                 log('已确认任务完成：' + outcome.name, 'success', taskLogKey(chapter, outcome.task));
                 // Rechecking an earlier chapter must not replace a running video's UI.
                 if (displayedOutcome === outcome) {
@@ -2659,7 +2735,15 @@ function createCourseRunner({ context, transport, settings, bank, questions, emi
                     if (!task || typeof task !== 'object' || !task.property || typeof task.property !== 'object' || Array.isArray(task.property)) throw new Error('任务附件格式不正确');
                     const registration = registrations.get(task.type);
                     const nonJobWork = !task.job && task.type === 'workid' && settings.get('doNoMission', false);
-                    if (completedFlag(task.isPassed)) { log('已确认任务完成：' + name, 'success'); result = 'confirmed'; }
+                    const taskId = taskIdentity(task);
+                    const cacheMeta = taskId ? { uid: context.uid, courseId: context.courseId, classId: context.classId, chapterId: chapter.id, taskId, type: task.type, name } : null;
+                    if (completedFlag(task.isPassed)) {
+                        if (cacheMeta) taskCache?.mark?.(cacheMeta);
+                        log('已确认任务完成：' + name, 'success'); result = 'confirmed';
+                    }
+                    else if (!challenge && cacheMeta && taskCache?.has?.(cacheMeta)) {
+                        log('命中本地已完成缓存，自动跳过：' + name, 'success'); result = 'confirmed';
+                    }
                     else if ((!task.job && !nonJobWork) || !registration || !settings.get(registration.setting, true)) { log('已跳过任务：' + name, 'skipped', key); result = 'skipped'; }
                     else {
                         checkStatus = ['workid', 'live', 'chaoxingClass'].includes(task.type);
@@ -2670,7 +2754,11 @@ function createCourseRunner({ context, transport, settings, bank, questions, emi
                         if (!outcomes.includes(result)) throw new Error('任务处理结果无效');
                     }
                 } catch (error) { checkSignal(); if (error.stopCourse === true) throw error; result = 'failed'; log(name + '：' + error.message, 'danger', key); }
-                if (result === 'confirmed') progress(100);
+                if (result === 'confirmed') {
+                    progress(100);
+                    const doneId = taskIdentity(task);
+                    if (doneId) taskCache?.mark?.({ uid: context.uid, courseId: context.courseId, classId: context.classId, chapterId: chapter.id, taskId: doneId, type: task?.type, name });
+                }
                 summary[result]++;
                 displayedOutcome = { required, job: Boolean(task?.job), checkStatus, result, task, name, page: item.page };
                 chapter.outcomes.push(displayedOutcome);
@@ -5566,9 +5654,19 @@ async function runVideo(task, env) {
         }
 
         const reportAt = createVideoReporter({ reportUrl: env.defaults.reportUrl, classId: env.context.classId, uid, task, status });
+        const TAIL_NORMAL_SECONDS = 10;
         const estimate = (position, rate) => {
             const left = Math.max(0, duration - position);
             if (!left) return 0;
+            if (rate > 1 && duration > TAIL_NORMAL_SECONDS) {
+                const tailStart = duration - TAIL_NORMAL_SECONDS;
+                if (position >= tailStart) return Math.ceil(left);
+                const fastLeft = tailStart - position;
+                const fullSteps = Math.floor(fastLeft / Math.round(60 * rate));
+                const remainder = fastLeft - fullSteps * Math.round(60 * rate);
+                const fastSeconds = fullSteps * 60 + (remainder > 0 ? Math.min(60, Math.max(1, Math.ceil(remainder / rate))) : 0);
+                return fastSeconds + TAIL_NORMAL_SECONDS;
+            }
             const fullSteps = Math.floor(left / Math.round(60 * rate));
             const remainder = left - fullSteps * Math.round(60 * rate);
             return fullSteps * 60 + (remainder > 0 ? Math.min(60, Math.max(1, Math.ceil(remainder / rate))) : 0);
@@ -5579,7 +5677,7 @@ async function runVideo(task, env) {
         const reportHeaders = { Referer: referer };
         if (new URL(reportAt(startPosition, { initial: true }).url, env.context.origin).origin === new URL(referer).origin) reportHeaders['Sec-Fetch-Site'] = 'same-origin';
         env.log(startPosition > 0 ? `断点续播${mediaLabel}任务（从 ${startPosition}/${duration} 秒起）：${env.name}` : `开始${mediaLabel}任务：${env.name}`);
-        let firstReport = true;
+        let firstReport = true, tailSlowedLogged = false;
         for (let position = startPosition;;) {
             checkSignal();
             const { url, isdrag } = reportAt(position, { initial: firstReport });
@@ -5599,7 +5697,16 @@ async function runVideo(task, env) {
             }
             if (isdrag === '4') throw new Error(mediaLabel + '进度已上传，平台未确认完成');
             const currentRate = readRate();
-            const stepSeconds = Math.min(60, Math.max(1, Math.ceil((duration - position) / currentRate)));
+            const useTailNormal = currentRate > 1 && duration > TAIL_NORMAL_SECONDS;
+            const tailStart = useTailNormal ? duration - TAIL_NORMAL_SECONDS : duration;
+            const inTail = useTailNormal && position >= tailStart;
+            if (inTail && !tailSlowedLogged) {
+                tailSlowedLogged = true;
+                env.log(`进入最后 ${Math.max(1, Math.ceil(duration - position))} 秒，自动恢复 1 倍速完成尾段上报：${env.name}`, 'info');
+            }
+            const targetPos = inTail ? duration : tailStart;
+            const effectiveRate = inTail ? 1 : currentRate;
+            const stepSeconds = Math.min(60, Math.max(1, Math.ceil((targetPos - position) / effectiveRate)));
             const totalRemaining = estimate(position, currentRate);
             const afterWait = Math.max(0, totalRemaining - stepSeconds);
             if (remaining) {
@@ -5611,7 +5718,9 @@ async function runVideo(task, env) {
             finally { stopCountdown(); }
             checkSignal();
             const rate = readRate();
-            const nextPos = Math.min(duration, position + Math.round(stepSeconds * rate));
+            const advanceRate = inTail ? 1 : rate;
+            const advanceCap = rate > 1 && duration > TAIL_NORMAL_SECONDS && !inTail ? duration - TAIL_NORMAL_SECONDS : duration;
+            const nextPos = Math.min(advanceCap, position + Math.round(stepSeconds * advanceRate));
             const deltaMinutes = (nextPos - position) / 60;
             position = nextPos;
             env.recordStudyMinutes?.(deltaMinutes);
@@ -5786,34 +5895,54 @@ function createAccountView({ document, bank, settings, prefix, onConnect, onSave
     ]);
     const ai = element(document, 'input', { id: dashboard ? 'yixue-option-doAI' : `${prefix}-ai`, type: 'checkbox' });
     ai.addEventListener('change', () => settings.set('doAI', ai.checked));
-    const aiOption = element(document, 'label', { className: 'yx-token-ai yixue-answer-option', htmlFor: ai.id }, [ai,
-        element(document, 'span', {}, [
-            element(document, 'strong', { text: 'AI 兜底' }),
-            element(document, 'small', { text: '题库未命中时尝试生成参考答案，权限和积分消耗以题库账户为准。' }),
-        ]),
-    ]);
+    const aiOption = dashboard
+        ? element(document, 'label', { className: 'yx-ai-inline-toggle', htmlFor: ai.id, title: '题库未命中时尝试使用 AI 生成参考答案' }, [
+            ai, element(document, 'span', { text: 'AI 兜底' }),
+        ])
+        : element(document, 'label', { className: 'yx-token-ai yixue-answer-option', htmlFor: ai.id }, [ai,
+            element(document, 'span', {}, [
+                element(document, 'strong', { text: 'AI 兜底' }),
+                element(document, 'small', { text: '题库未命中时尝试生成参考答案，权限和积分消耗以题库账户为准。' }),
+            ]),
+        ]);
     const tokenField = element(document, 'div', { className: 'yx-account-field' }, [
-        tokenLabel, element(document, 'div', { className: 'yx-input-row' }, [tokenInput, save]), error, tokenGuide, aiOption,
+        tokenLabel, element(document, 'div', { className: 'yx-input-row' }, [tokenInput, save]), error, tokenGuide, dashboard ? null : aiOption,
     ]);
     const state = dashboard ? null : element(document, 'span', { className: 'yixue-connection-status', 'data-connected': 'false', text: '本地模式' });
     const balanceInput = element(document, 'input', { id: `${prefix}-balance`, type: 'text', readOnly: true, 'aria-label': '账户额度概况' });
     const balanceDetails = dashboard ? null : element(document, 'div', { 'data-yixue-balance': '', 'aria-label': '题库账户额度', 'aria-live': 'polite' });
-    const aiDetails = element(document, 'p', { className: 'yx-capabilities', 'data-yixue-capabilities': '', 'aria-live': 'polite' });
-    const usageDetails = element(document, 'p', { className: 'yx-capabilities', 'data-yixue-usage': '', 'aria-live': 'polite' });
+    const usageDetails = element(document, 'p', { className: 'yx-usage-inline', 'data-yixue-usage': '', 'aria-live': 'polite', hidden: true });
     const refreshAccount = options => Promise.all([bank.refreshBalance(options), bank.refreshCapabilities?.(options)]);
     const refresh = button(document, '刷新额度', async () => {
         refresh.disabled = true;
         try { await refreshAccount({ force: true }); } catch (_) { error.textContent = '额度暂时无法刷新，请稍后重试。'; }
         finally { render(); }
     }, { id: `${prefix}-refresh`, className: 'yx-refresh', 'aria-label': '刷新额度' });
-    const membership = createMembershipView(document);
+    const membership = createMembershipView(document, { aiControl: dashboard ? aiOption : null });
+    const balanceBox = element(document, 'div', { className: 'yx-balance-box' }, [
+        element(document, 'div', { className: 'yx-balance-line' }, [balanceInput, refresh]),
+        usageDetails,
+    ]);
     const balanceField = element(document, 'div', { className: 'yx-account-field' }, [
         element(document, 'div', { className: 'yx-account-label' }, [element(document, 'span', { text: '题库账户' }), dashboard ? connect : state]),
         membership.element,
-        element(document, 'div', { className: 'yx-balance-line' }, [balanceInput, refresh]),
-        balanceDetails, aiDetails, usageDetails,
+        balanceBox,
+        balanceDetails,
     ]);
     section.append(tokenField, balanceField);
+    function resolveAiInfo(token) {
+        if (!token) return null;
+        const capState = bank.capabilitiesState?.();
+        const label = bank.capabilitiesLabel?.() || '';
+        if (capState?.data) {
+            const on = capState.data.enabled === true && capState.data.allowed === true && capState.data.ready === true && capState.data.disabled_reason === 'none';
+            return { state: on ? 'on' : 'off', loading: Boolean(capState.loading), label };
+        }
+        if (capState?.loading) return { state: 'pending', loading: true, label };
+        if (/AI 可用/.test(label)) return { state: 'on', loading: false, label };
+        if (/(?:未开启|不支持|不可用|失败|未获授权)/.test(label)) return { state: 'off', loading: false, label };
+        return { state: 'pending', loading: false, label };
+    }
     function render() {
         ai.checked = settings.get('doAI', true) === true;
         const displayToken = getDisplayToken();
@@ -5823,7 +5952,7 @@ function createAccountView({ document, bank, settings, prefix, onConnect, onSave
         }
         const token = bank.getToken();
         const current = bank.balanceState();
-        membership.render(current, Boolean(token), bank.routeState?.());
+        membership.render(current, Boolean(token), bank.routeState?.(), resolveAiInfo(token));
         balanceInput.value = token ? (current.data ? `积分：${current.data.points}` + (current.error ? '（刷新失败）' : '') : current.loading ? '正在获取额度…' : current.error ? '额度获取失败，请重试' : '等待刷新额度') : '未连接题库';
         if (!dashboard) {
             const connection = connectionStatus(bank);
@@ -5833,10 +5962,10 @@ function createAccountView({ document, bank, settings, prefix, onConnect, onSave
             state.title = connection.detail;
             balanceDetails.textContent = token ? bank.balanceLabel() : '本地 Token 已保存在此浏览器。连接题库后可查看账户额度。';
         }
-        aiDetails.textContent = token ? bank.capabilitiesLabel?.() || '' : '';
-        aiDetails.hidden = !aiDetails.textContent;
-        usageDetails.textContent = token ? bank.usageLabel?.() || '' : '';
-        usageDetails.hidden = !usageDetails.textContent;
+        const rawUsage = token ? bank.usageLabel?.() || '' : '';
+        const showUsage = Boolean(rawUsage) && rawUsage !== '尚未查询题目';
+        usageDetails.textContent = showUsage ? rawUsage : '';
+        usageDetails.hidden = !showUsage;
         refresh.disabled = !token || current.loading;
     }
     render();
@@ -6088,6 +6217,8 @@ module.exports = [
     ".yixue-answer-option strong { display: block; color: #53657f; font-size: 12px; font-weight: 550; }",
     ".yixue-answer-option small { display: block; margin-top: 2px; color: var(--secondary, #65748a); font-size: 11px; line-height: 1.7; }",
     ".yixue-awake-option { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }",
+    ".yixue-option-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; align-items: start; }",
+    "@media (max-width: 420px) { .yixue-option-pair { grid-template-columns: 1fr; } }",
     ".yixue-awake-status { display: block; margin-top: 4px; color: var(--secondary); font-size: 11px; overflow-wrap: anywhere; }",
     ".yixue-awake-status[data-state=\"active\"] { color: #268267; }",
     ".yixue-awake-status[data-state=\"blocked\"], .yixue-awake-status[data-state=\"released\"] { color: #a47728; }",
@@ -6325,10 +6456,16 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
         settings.set('bgAudioKeepAlive', keepAwake.checked);
         screenAwake.update({ enabled: keepAwake.checked });
     });
-    const awakeOption = element(document, 'div', { className: 'yixue-awake-option' }, [
+    const autoSubmit = element(document, 'input', { id: 'yixue-option-autoSubmit', type: 'checkbox' });
+    autoSubmit.addEventListener('change', () => settings.set('autoSubmit', autoSubmit.checked));
+    const awakeOption = element(document, 'div', { className: 'yixue-awake-option yixue-option-pair' }, [
         element(document, 'label', { className: 'yixue-answer-option', htmlFor: keepAwake.id }, [keepAwake, element(document, 'span', {}, [
-            element(document, 'strong', { text: '运行时保持亮屏与后台保活' }),
+            element(document, 'strong', { text: '亮屏与后台保活' }),
             awakeStatus,
+        ])]),
+        element(document, 'label', { className: 'yixue-answer-option', htmlFor: autoSubmit.id }, [autoSubmit, element(document, 'span', {}, [
+            element(document, 'strong', { text: '章节测验达标后提交' }),
+            element(document, 'span', { className: 'yixue-awake-status', text: '按匹配率达标自动提交' }),
         ])]),
     ]);
     let running = false, runController = null, runTimer = null, nightNotice = null;
@@ -6406,26 +6543,6 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
     }
     const speed = numericField('yixue-video-speed', '视频倍速', settings.get('beisu', 1), .5, 16, .25, '倍');
     const threshold = numericField('yixue-answer-threshold', '最低答案匹配率', settings.get('vgqtlv', 85), 0, 100, 1, '%');
-    const autoSubmit = element(document, 'input', { id: 'yixue-option-autoSubmit', type: 'checkbox' });
-    autoSubmit.addEventListener('change', () => settings.set('autoSubmit', autoSubmit.checked));
-    const healthHint = element(document, 'small', { className: 'yixue-save-hint', text: '' });
-    const checkHealth = button(document, '检测官方题库连通性', async () => {
-        checkHealth.disabled = true; healthHint.textContent = '正在检测 https://api.sanzwk.com …';
-        try {
-            const ok = await bank.health?.();
-            healthHint.textContent = ok ? '官方题库服务连接正常' : '官方题库服务暂不可达，请检查网络';
-        } catch (_) { healthHint.textContent = '题库连通检测失败'; }
-        finally { checkHealth.disabled = false; }
-    }, { className: 'yx-refresh' });
-    const healthRow = element(document, 'div', { className: 'yx-input-row' }, [checkHealth, healthHint]);
-    const answerOptions = element(document, 'div', { className: 'yixue-answer-options' }, [
-        element(document, 'label', { className: 'yixue-answer-option', htmlFor: autoSubmit.id }, [autoSubmit,
-            element(document, 'span', {}, [
-                element(document, 'strong', { text: '章节测验达标后提交' }),
-                element(document, 'small', { text: '提交门槛按已填写题目的占比计算。作业和考试请核对后自行交卷。' }),
-            ]),
-        ]),
-    ]);
     const saveStatus = element(document, 'span', { className: 'yixue-save-hint', role: 'status', text: '保存后应用于后续视频进度上报' });
     const saveConfig = button(document, '保存配置', () => {
         if (!speed.reportValidity() || !threshold.reportValidity()) return;
@@ -6437,7 +6554,7 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
         if (savedSpeed > 2) notice.sheet.append(element(document, 'p', { className: 'yx-notice-warning', text: '2倍速以上可能会导致学习进度清零' }));
         notice.sheet.append(element(document, 'p', { className: 'yx-body-copy', text: '当前视频将在下一次进度上报时直接按设定倍速应用。' }), button(document, '确定', () => notice.close(), { className: 'yx-button yx-primary' }));
     }, { id: 'yixue-save-settings', className: 'btn btn-success' });
-    config.body.append(account.element, fields, answerOptions, healthRow, element(document, 'div', { className: 'yixue-save-row' }, [saveConfig, saveStatus]));
+    config.body.append(account.element, fields, element(document, 'div', { className: 'yixue-save-row' }, [saveConfig, saveStatus]));
     controls.append(tasks.element, config.element);
     const progressCard = card('任务进度');
     progressCard.element.classList.add('yixue-overview');
@@ -6621,7 +6738,22 @@ module.exports = [
     ".yx-member-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }",
     ".yx-member-badge { display: inline-flex; align-items: center; padding: 3px 9px; border: 1px solid #dfe5ee; border-radius: 6px; color: #617084; background: #fff; font-size: 12px; font-weight: 700; letter-spacing: .2px; }",
     ".yx-member-quota { color: #53657e; font-size: 11px; font-variant-numeric: tabular-nums; }",
-    ".yx-membership .yx-member-expiry { margin: 6px 0 0; font-size: 11px; color: #758196; overflow-wrap: anywhere; }",
+    ".yx-member-footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; margin-top: 6px; }",
+    ".yx-membership .yx-member-expiry { margin: 0; font-size: 11px; color: #758196; overflow-wrap: anywhere; }",
+    ".yx-membership .yx-member-ai-tip { margin: 5px 0 0; font-size: 11px; color: #b4535c; line-height: 1.5; }",
+    ".yx-membership .yx-member-ai-tip[hidden] { display: none; }",
+    ".yx-ai-pill { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; padding: 2px 7px; border-radius: 6px; font-size: 11px; font-weight: 600; background: #eef2f7; color: #5b687b; white-space: nowrap; }",
+    ".yx-ai-pill[hidden] { display: none; }",
+    ".yx-ai-square { width: 8px; height: 8px; border-radius: 2px; background: #94a3b8; flex-shrink: 0; }",
+    ".yx-ai-pill[data-ai-state=\"on\"] { background: #e8f8f0; color: #16794b; }",
+    ".yx-ai-pill[data-ai-state=\"on\"] .yx-ai-square { background: #10b981; }",
+    ".yx-ai-pill[data-ai-state=\"off\"] { background: #fef0f2; color: #b93848; }",
+    ".yx-ai-pill[data-ai-state=\"off\"] .yx-ai-square { background: #ef4444; }",
+    ".yx-ai-inline-toggle { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; font-size: 11.5px; font-weight: 550; color: #475871; cursor: pointer; white-space: nowrap; user-select: none; }",
+    ".yx-ai-inline-toggle input[type=\"checkbox\"] { width: 14px; height: 14px; margin: 0; padding: 0; accent-color: #3478f6; cursor: pointer; }",
+    ".yx-balance-box { display: grid; gap: 4px; }",
+    ".yx-usage-inline { margin: 2px 2px 0; font-size: 11px; color: #758196; }",
+    ".yx-usage-inline[hidden] { display: none; }",
     ".yx-membership[data-level=\"1\"] .yx-member-badge { color: #82530d; border-color: #edd498; background: #fff2ca; }",
     ".yx-membership[data-level=\"2\"] .yx-member-badge { color: #6940ab; border-color: #dcc6f5; background: #f1e7ff; }",
     ".yx-membership[data-level=\"3\"] .yx-member-badge { color: #f3d389; border-color: #463b27; background: #29272e; }",
@@ -6899,17 +7031,25 @@ module.exports = 'https://www.yxzs.love/assets/yixue-logo.png';
 'use strict';
 const { element } = require('./dom');
 
-function createMembershipView(document) {
+function createMembershipView(document, { aiControl = null } = {}) {
     const badge = element(document, 'span', { className: 'yx-member-badge', 'data-yixue-member-badge': '' });
     const quota = element(document, 'span', { className: 'yx-member-quota' });
+    const aiSquare = element(document, 'span', { className: 'yx-ai-square', 'aria-hidden': 'true' });
+    const aiPillText = element(document, 'span', { className: 'yx-ai-pill-text', text: 'AI 待刷新' });
+    const aiPill = element(document, 'span', { className: 'yx-ai-pill', 'data-ai-state': 'pending', 'data-yixue-ai-indicator': '', hidden: true }, [aiSquare, aiPillText]);
     const expiry = element(document, 'p', { className: 'yx-member-expiry' });
+    const aiTip = element(document, 'p', { className: 'yx-member-ai-tip', 'data-yixue-capabilities': '', 'aria-live': 'polite', hidden: true });
     const routeNote = element(document, 'p', { className: 'yx-member-route', text: '当前使用官方兼容线路，主接口恢复后会重新尝试连接。', hidden: true });
+    const footerChildren = [expiry];
+    if (aiControl) footerChildren.push(aiControl);
     const view = element(document, 'div', { className: 'yx-membership', 'aria-label': '题库会员', 'aria-live': 'polite' }, [
-        element(document, 'div', { className: 'yx-member-heading' }, [badge, quota]), expiry, routeNote,
+        element(document, 'div', { className: 'yx-member-heading' }, [badge, quota, aiPill]),
+        element(document, 'div', { className: 'yx-member-footer' }, footerChildren),
+        aiTip, routeNote,
     ]);
     return {
         element: view,
-        render({ data, loading = false, error = '' } = {}, connected = true, route) {
+        render({ data, loading = false, error = '' } = {}, connected = true, route, aiInfo = null) {
             const member = data?.member === true && data.member_until * 1000 > Date.now();
             const tier = member && [1, 2, 3].includes(data.vip_level) ? data.vip_level : 0;
             view.hidden = !connected;
@@ -6921,6 +7061,19 @@ function createMembershipView(document) {
             quota.textContent = member && Number.isSafeInteger(data.daily_remaining) && Number.isSafeInteger(data.daily_limit) ? `今日额度 ${data.daily_remaining} / ${data.daily_limit} 次` : '';
             expiry.textContent = member ? '有效期至 ' + new Date(data.member_until * 1000).toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai' }) + '（北京时间）' : data ? '按账户积分查询参考答案' : error || '刷新额度后显示会员信息';
             if (data && error) expiry.textContent += '；刷新失败，保留上次数据：' + error;
+            if (connected && aiInfo) {
+                aiPill.hidden = false;
+                aiPill.dataset.aiState = aiInfo.state;
+                aiPillText.textContent = aiInfo.state === 'on' ? 'AI 已开启' : aiInfo.state === 'off' ? 'AI 未开启' : aiInfo.loading ? 'AI 检测中' : 'AI 待刷新';
+                aiPill.title = aiInfo.label || aiPillText.textContent;
+                const showTip = aiInfo.state !== 'on' && Boolean(aiInfo.label) && aiInfo.label !== 'AI 可用状态尚未刷新';
+                aiTip.textContent = showTip ? aiInfo.label : '';
+                aiTip.hidden = !showTip;
+            } else {
+                aiPill.hidden = true;
+                aiTip.hidden = true;
+                aiTip.textContent = '';
+            }
         },
     };
 }
@@ -7016,10 +7169,11 @@ module.exports = createModalHost;
 const { element, button } = require('./dom');
 const product = require('../core/product');
 function createProductInfo({ document, updates }, { compact = false, showPricing = true } = {}) {
-    const status = element(document, 'span', { className: 'yx-update-status', role: 'status', 'aria-live': 'polite', title: '通过 GitHub 官方更新清单检查，脚本猫发布版本可能不同；安装由脚本管理器完成。', text: '当前脚本 ' + product.metadata.version });
+    const status = element(document, 'span', { className: 'yx-update-status', role: 'status', 'aria-live': 'polite', title: '通过官方更新通道（yixue.zy1314520.eu.org）检查最新版本；安装由脚本管理器完成。', text: '当前脚本 ' + product.metadata.version });
     const install = element(document, 'a', { text: '安装新版', href: product.metadata.downloadURL, target: '_blank', rel: 'noopener noreferrer', hidden: true });
     const check = button(document, '检查更新', () => { void updates?.check({ force: true }); }, { 'aria-label': '检查脚本更新' });
     const updateRow = element(document, 'div', { className: 'yx-product-links' }, [status, check, install,
+        element(document, 'a', { text: '更新页', href: product.updateHomeURL, target: '_blank', rel: 'noopener noreferrer' }),
         element(document, 'a', { text: '脚本猫发布页', href: product.scriptcatURL, target: '_blank', rel: 'noopener noreferrer' }),
     ]);
     const view = element(document, 'div', { className: 'yx-product-info' + (compact ? ' is-compact' : '') }, [

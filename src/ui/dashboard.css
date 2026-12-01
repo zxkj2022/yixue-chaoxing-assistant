@@ -125,6 +125,8 @@
 .yixue-answer-option strong { display: block; color: #53657f; font-size: 12px; font-weight: 550; }
 .yixue-answer-option small { display: block; margin-top: 2px; color: var(--secondary, #65748a); font-size: 11px; line-height: 1.7; }
 .yixue-awake-option { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.yixue-option-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; align-items: start; }
+@media (max-width: 420px) { .yixue-option-pair { grid-template-columns: 1fr; } }
 .yixue-awake-status { display: block; margin-top: 4px; color: var(--secondary); font-size: 11px; overflow-wrap: anywhere; }
 .yixue-awake-status[data-state="active"] { color: #268267; }
 .yixue-awake-status[data-state="blocked"], .yixue-awake-status[data-state="released"] { color: #a47728; }

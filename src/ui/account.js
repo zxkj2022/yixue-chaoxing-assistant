@@ -32,34 +32,54 @@ function createAccountView({ document, bank, settings, prefix, onConnect, onSave
     ]);
     const ai = element(document, 'input', { id: dashboard ? 'yixue-option-doAI' : `${prefix}-ai`, type: 'checkbox' });
     ai.addEventListener('change', () => settings.set('doAI', ai.checked));
-    const aiOption = element(document, 'label', { className: 'yx-token-ai yixue-answer-option', htmlFor: ai.id }, [ai,
-        element(document, 'span', {}, [
-            element(document, 'strong', { text: 'AI 兜底' }),
-            element(document, 'small', { text: '题库未命中时尝试生成参考答案，权限和积分消耗以题库账户为准。' }),
-        ]),
-    ]);
+    const aiOption = dashboard
+        ? element(document, 'label', { className: 'yx-ai-inline-toggle', htmlFor: ai.id, title: '题库未命中时尝试使用 AI 生成参考答案' }, [
+            ai, element(document, 'span', { text: 'AI 兜底' }),
+        ])
+        : element(document, 'label', { className: 'yx-token-ai yixue-answer-option', htmlFor: ai.id }, [ai,
+            element(document, 'span', {}, [
+                element(document, 'strong', { text: 'AI 兜底' }),
+                element(document, 'small', { text: '题库未命中时尝试生成参考答案，权限和积分消耗以题库账户为准。' }),
+            ]),
+        ]);
     const tokenField = element(document, 'div', { className: 'yx-account-field' }, [
-        tokenLabel, element(document, 'div', { className: 'yx-input-row' }, [tokenInput, save]), error, tokenGuide, aiOption,
+        tokenLabel, element(document, 'div', { className: 'yx-input-row' }, [tokenInput, save]), error, tokenGuide, dashboard ? null : aiOption,
     ]);
     const state = dashboard ? null : element(document, 'span', { className: 'yixue-connection-status', 'data-connected': 'false', text: '本地模式' });
     const balanceInput = element(document, 'input', { id: `${prefix}-balance`, type: 'text', readOnly: true, 'aria-label': '账户额度概况' });
     const balanceDetails = dashboard ? null : element(document, 'div', { 'data-yixue-balance': '', 'aria-label': '题库账户额度', 'aria-live': 'polite' });
-    const aiDetails = element(document, 'p', { className: 'yx-capabilities', 'data-yixue-capabilities': '', 'aria-live': 'polite' });
-    const usageDetails = element(document, 'p', { className: 'yx-capabilities', 'data-yixue-usage': '', 'aria-live': 'polite' });
+    const usageDetails = element(document, 'p', { className: 'yx-usage-inline', 'data-yixue-usage': '', 'aria-live': 'polite', hidden: true });
     const refreshAccount = options => Promise.all([bank.refreshBalance(options), bank.refreshCapabilities?.(options)]);
     const refresh = button(document, '刷新额度', async () => {
         refresh.disabled = true;
         try { await refreshAccount({ force: true }); } catch (_) { error.textContent = '额度暂时无法刷新，请稍后重试。'; }
         finally { render(); }
     }, { id: `${prefix}-refresh`, className: 'yx-refresh', 'aria-label': '刷新额度' });
-    const membership = createMembershipView(document);
+    const membership = createMembershipView(document, { aiControl: dashboard ? aiOption : null });
+    const balanceBox = element(document, 'div', { className: 'yx-balance-box' }, [
+        element(document, 'div', { className: 'yx-balance-line' }, [balanceInput, refresh]),
+        usageDetails,
+    ]);
     const balanceField = element(document, 'div', { className: 'yx-account-field' }, [
         element(document, 'div', { className: 'yx-account-label' }, [element(document, 'span', { text: '题库账户' }), dashboard ? connect : state]),
         membership.element,
-        element(document, 'div', { className: 'yx-balance-line' }, [balanceInput, refresh]),
-        balanceDetails, aiDetails, usageDetails,
+        balanceBox,
+        balanceDetails,
     ]);
     section.append(tokenField, balanceField);
+    function resolveAiInfo(token) {
+        if (!token) return null;
+        const capState = bank.capabilitiesState?.();
+        const label = bank.capabilitiesLabel?.() || '';
+        if (capState?.data) {
+            const on = capState.data.enabled === true && capState.data.allowed === true && capState.data.ready === true && capState.data.disabled_reason === 'none';
+            return { state: on ? 'on' : 'off', loading: Boolean(capState.loading), label };
+        }
+        if (capState?.loading) return { state: 'pending', loading: true, label };
+        if (/AI 可用/.test(label)) return { state: 'on', loading: false, label };
+        if (/(?:未开启|不支持|不可用|失败|未获授权)/.test(label)) return { state: 'off', loading: false, label };
+        return { state: 'pending', loading: false, label };
+    }
     function render() {
         ai.checked = settings.get('doAI', true) === true;
         const displayToken = getDisplayToken();
@@ -69,7 +89,7 @@ function createAccountView({ document, bank, settings, prefix, onConnect, onSave
         }
         const token = bank.getToken();
         const current = bank.balanceState();
-        membership.render(current, Boolean(token), bank.routeState?.());
+        membership.render(current, Boolean(token), bank.routeState?.(), resolveAiInfo(token));
         balanceInput.value = token ? (current.data ? `积分：${current.data.points}` + (current.error ? '（刷新失败）' : '') : current.loading ? '正在获取额度…' : current.error ? '额度获取失败，请重试' : '等待刷新额度') : '未连接题库';
         if (!dashboard) {
             const connection = connectionStatus(bank);
@@ -79,10 +99,10 @@ function createAccountView({ document, bank, settings, prefix, onConnect, onSave
             state.title = connection.detail;
             balanceDetails.textContent = token ? bank.balanceLabel() : '本地 Token 已保存在此浏览器。连接题库后可查看账户额度。';
         }
-        aiDetails.textContent = token ? bank.capabilitiesLabel?.() || '' : '';
-        aiDetails.hidden = !aiDetails.textContent;
-        usageDetails.textContent = token ? bank.usageLabel?.() || '' : '';
-        usageDetails.hidden = !usageDetails.textContent;
+        const rawUsage = token ? bank.usageLabel?.() || '' : '';
+        const showUsage = Boolean(rawUsage) && rawUsage !== '尚未查询题目';
+        usageDetails.textContent = showUsage ? rawUsage : '';
+        usageDetails.hidden = !showUsage;
         refresh.disabled = !token || current.loading;
     }
     render();

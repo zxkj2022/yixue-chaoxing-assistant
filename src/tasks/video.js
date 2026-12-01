@@ -108,9 +108,19 @@ async function runVideo(task, env) {
         }
 
         const reportAt = createVideoReporter({ reportUrl: env.defaults.reportUrl, classId: env.context.classId, uid, task, status });
+        const TAIL_NORMAL_SECONDS = 10;
         const estimate = (position, rate) => {
             const left = Math.max(0, duration - position);
             if (!left) return 0;
+            if (rate > 1 && duration > TAIL_NORMAL_SECONDS) {
+                const tailStart = duration - TAIL_NORMAL_SECONDS;
+                if (position >= tailStart) return Math.ceil(left);
+                const fastLeft = tailStart - position;
+                const fullSteps = Math.floor(fastLeft / Math.round(60 * rate));
+                const remainder = fastLeft - fullSteps * Math.round(60 * rate);
+                const fastSeconds = fullSteps * 60 + (remainder > 0 ? Math.min(60, Math.max(1, Math.ceil(remainder / rate))) : 0);
+                return fastSeconds + TAIL_NORMAL_SECONDS;
+            }
             const fullSteps = Math.floor(left / Math.round(60 * rate));
             const remainder = left - fullSteps * Math.round(60 * rate);
             return fullSteps * 60 + (remainder > 0 ? Math.min(60, Math.max(1, Math.ceil(remainder / rate))) : 0);
@@ -121,7 +131,7 @@ async function runVideo(task, env) {
         const reportHeaders = { Referer: referer };
         if (new URL(reportAt(startPosition, { initial: true }).url, env.context.origin).origin === new URL(referer).origin) reportHeaders['Sec-Fetch-Site'] = 'same-origin';
         env.log(startPosition > 0 ? `断点续播${mediaLabel}任务（从 ${startPosition}/${duration} 秒起）：${env.name}` : `开始${mediaLabel}任务：${env.name}`);
-        let firstReport = true;
+        let firstReport = true, tailSlowedLogged = false;
         for (let position = startPosition;;) {
             checkSignal();
             const { url, isdrag } = reportAt(position, { initial: firstReport });
@@ -141,7 +151,16 @@ async function runVideo(task, env) {
             }
             if (isdrag === '4') throw new Error(mediaLabel + '进度已上传，平台未确认完成');
             const currentRate = readRate();
-            const stepSeconds = Math.min(60, Math.max(1, Math.ceil((duration - position) / currentRate)));
+            const useTailNormal = currentRate > 1 && duration > TAIL_NORMAL_SECONDS;
+            const tailStart = useTailNormal ? duration - TAIL_NORMAL_SECONDS : duration;
+            const inTail = useTailNormal && position >= tailStart;
+            if (inTail && !tailSlowedLogged) {
+                tailSlowedLogged = true;
+                env.log(`进入最后 ${Math.max(1, Math.ceil(duration - position))} 秒，自动恢复 1 倍速完成尾段上报：${env.name}`, 'info');
+            }
+            const targetPos = inTail ? duration : tailStart;
+            const effectiveRate = inTail ? 1 : currentRate;
+            const stepSeconds = Math.min(60, Math.max(1, Math.ceil((targetPos - position) / effectiveRate)));
             const totalRemaining = estimate(position, currentRate);
             const afterWait = Math.max(0, totalRemaining - stepSeconds);
             if (remaining) {
@@ -153,7 +172,9 @@ async function runVideo(task, env) {
             finally { stopCountdown(); }
             checkSignal();
             const rate = readRate();
-            const nextPos = Math.min(duration, position + Math.round(stepSeconds * rate));
+            const advanceRate = inTail ? 1 : rate;
+            const advanceCap = rate > 1 && duration > TAIL_NORMAL_SECONDS && !inTail ? duration - TAIL_NORMAL_SECONDS : duration;
+            const nextPos = Math.min(advanceCap, position + Math.round(stepSeconds * advanceRate));
             const deltaMinutes = (nextPos - position) / 60;
             position = nextPos;
             env.recordStudyMinutes?.(deltaMinutes);

@@ -65,7 +65,22 @@
 .yx-member-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
 .yx-member-badge { display: inline-flex; align-items: center; padding: 3px 9px; border: 1px solid #dfe5ee; border-radius: 6px; color: #617084; background: #fff; font-size: 12px; font-weight: 700; letter-spacing: .2px; }
 .yx-member-quota { color: #53657e; font-size: 11px; font-variant-numeric: tabular-nums; }
-.yx-membership .yx-member-expiry { margin: 6px 0 0; font-size: 11px; color: #758196; overflow-wrap: anywhere; }
+.yx-member-footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; margin-top: 6px; }
+.yx-membership .yx-member-expiry { margin: 0; font-size: 11px; color: #758196; overflow-wrap: anywhere; }
+.yx-membership .yx-member-ai-tip { margin: 5px 0 0; font-size: 11px; color: #b4535c; line-height: 1.5; }
+.yx-membership .yx-member-ai-tip[hidden] { display: none; }
+.yx-ai-pill { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; padding: 2px 7px; border-radius: 6px; font-size: 11px; font-weight: 600; background: #eef2f7; color: #5b687b; white-space: nowrap; }
+.yx-ai-pill[hidden] { display: none; }
+.yx-ai-square { width: 8px; height: 8px; border-radius: 2px; background: #94a3b8; flex-shrink: 0; }
+.yx-ai-pill[data-ai-state="on"] { background: #e8f8f0; color: #16794b; }
+.yx-ai-pill[data-ai-state="on"] .yx-ai-square { background: #10b981; }
+.yx-ai-pill[data-ai-state="off"] { background: #fef0f2; color: #b93848; }
+.yx-ai-pill[data-ai-state="off"] .yx-ai-square { background: #ef4444; }
+.yx-ai-inline-toggle { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; font-size: 11.5px; font-weight: 550; color: #475871; cursor: pointer; white-space: nowrap; user-select: none; }
+.yx-ai-inline-toggle input[type="checkbox"] { width: 14px; height: 14px; margin: 0; padding: 0; accent-color: #3478f6; cursor: pointer; }
+.yx-balance-box { display: grid; gap: 4px; }
+.yx-usage-inline { margin: 2px 2px 0; font-size: 11px; color: #758196; }
+.yx-usage-inline[hidden] { display: none; }
 .yx-membership[data-level="1"] .yx-member-badge { color: #82530d; border-color: #edd498; background: #fff2ca; }
 .yx-membership[data-level="2"] .yx-member-badge { color: #6940ab; border-color: #dcc6f5; background: #f1e7ff; }
 .yx-membership[data-level="3"] .yx-member-badge { color: #f3d389; border-color: #463b27; background: #29272e; }

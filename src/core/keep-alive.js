@@ -21,8 +21,8 @@ function createBackgroundKeepAlive({ document, window, onStatus } = {}) {
     const syncTitle = () => {
         if (!document || !running) return;
         const current = String(document.title || '').trim();
-        if (!baseTitle && current && current !== '易搜运行中' && !isGarbled(current)) baseTitle = current;
-        document.title = '易搜运行中';
+        if (!baseTitle && current && current !== '简易学习中' && !isGarbled(current)) baseTitle = current;
+        document.title = '简易学习中';
     };
     const restoreTitle = () => {
         if (!document) return;

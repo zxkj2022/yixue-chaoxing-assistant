@@ -85,10 +85,16 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
         settings.set('bgAudioKeepAlive', keepAwake.checked);
         screenAwake.update({ enabled: keepAwake.checked });
     });
-    const awakeOption = element(document, 'div', { className: 'yixue-awake-option' }, [
+    const autoSubmit = element(document, 'input', { id: 'yixue-option-autoSubmit', type: 'checkbox' });
+    autoSubmit.addEventListener('change', () => settings.set('autoSubmit', autoSubmit.checked));
+    const awakeOption = element(document, 'div', { className: 'yixue-awake-option yixue-option-pair' }, [
         element(document, 'label', { className: 'yixue-answer-option', htmlFor: keepAwake.id }, [keepAwake, element(document, 'span', {}, [
-            element(document, 'strong', { text: '运行时保持亮屏与后台保活' }),
+            element(document, 'strong', { text: '亮屏与后台保活' }),
             awakeStatus,
+        ])]),
+        element(document, 'label', { className: 'yixue-answer-option', htmlFor: autoSubmit.id }, [autoSubmit, element(document, 'span', {}, [
+            element(document, 'strong', { text: '章节测验达标后提交' }),
+            element(document, 'span', { className: 'yixue-awake-status', text: '按匹配率达标自动提交' }),
         ])]),
     ]);
     let running = false, runController = null, runTimer = null, nightNotice = null;
@@ -166,26 +172,6 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
     }
     const speed = numericField('yixue-video-speed', '视频倍速', settings.get('beisu', 1), .5, 16, .25, '倍');
     const threshold = numericField('yixue-answer-threshold', '最低答案匹配率', settings.get('vgqtlv', 85), 0, 100, 1, '%');
-    const autoSubmit = element(document, 'input', { id: 'yixue-option-autoSubmit', type: 'checkbox' });
-    autoSubmit.addEventListener('change', () => settings.set('autoSubmit', autoSubmit.checked));
-    const healthHint = element(document, 'small', { className: 'yixue-save-hint', text: '' });
-    const checkHealth = button(document, '检测官方题库连通性', async () => {
-        checkHealth.disabled = true; healthHint.textContent = '正在检测 https://api.sanzwk.com …';
-        try {
-            const ok = await bank.health?.();
-            healthHint.textContent = ok ? '官方题库服务连接正常' : '官方题库服务暂不可达，请检查网络';
-        } catch (_) { healthHint.textContent = '题库连通检测失败'; }
-        finally { checkHealth.disabled = false; }
-    }, { className: 'yx-refresh' });
-    const healthRow = element(document, 'div', { className: 'yx-input-row' }, [checkHealth, healthHint]);
-    const answerOptions = element(document, 'div', { className: 'yixue-answer-options' }, [
-        element(document, 'label', { className: 'yixue-answer-option', htmlFor: autoSubmit.id }, [autoSubmit,
-            element(document, 'span', {}, [
-                element(document, 'strong', { text: '章节测验达标后提交' }),
-                element(document, 'small', { text: '提交门槛按已填写题目的占比计算。作业和考试请核对后自行交卷。' }),
-            ]),
-        ]),
-    ]);
     const saveStatus = element(document, 'span', { className: 'yixue-save-hint', role: 'status', text: '保存后应用于后续视频进度上报' });
     const saveConfig = button(document, '保存配置', () => {
         if (!speed.reportValidity() || !threshold.reportValidity()) return;
@@ -197,7 +183,7 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
         if (savedSpeed > 2) notice.sheet.append(element(document, 'p', { className: 'yx-notice-warning', text: '2倍速以上可能会导致学习进度清零' }));
         notice.sheet.append(element(document, 'p', { className: 'yx-body-copy', text: '当前视频将在下一次进度上报时直接按设定倍速应用。' }), button(document, '确定', () => notice.close(), { className: 'yx-button yx-primary' }));
     }, { id: 'yixue-save-settings', className: 'btn btn-success' });
-    config.body.append(account.element, fields, answerOptions, healthRow, element(document, 'div', { className: 'yixue-save-row' }, [saveConfig, saveStatus]));
+    config.body.append(account.element, fields, element(document, 'div', { className: 'yixue-save-row' }, [saveConfig, saveStatus]));
     controls.append(tasks.element, config.element);
     const progressCard = card('任务进度');
     progressCard.element.classList.add('yixue-overview');

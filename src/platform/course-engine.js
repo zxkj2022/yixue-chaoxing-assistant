@@ -28,7 +28,7 @@ function taskIdentity(task) {
     return id ? task.type + ':' + (task.type === 'workid' ? String(id).replace(/^work-/, '') : String(id)) : '';
 }
 
-function createCourseRunner({ context, transport, settings, bank, questions, emit = () => {}, wait = delay, now = Date.now, prepareVideoSession, recordStudyMinutes, daemonRequest }) {
+function createCourseRunner({ context, transport, settings, bank, questions, emit = () => {}, wait = delay, now = Date.now, prepareVideoSession, recordStudyMinutes, daemonRequest, taskCache }) {
     let running = false, currentCheck = null, refreshFlight = null;
     const log = (message, tone = 'info', key) => emit({ type: 'log', message, tone, ...(key ? { key } : {}) });
     const progress = percent => emit({ type: 'progress', percent });
@@ -174,6 +174,8 @@ function createCourseRunner({ context, transport, settings, bank, questions, emi
             const confirmOutcome = (chapter, outcome) => {
                 if (outcome.result === 'confirmed') return;
                 summary[outcome.result]--; summary.confirmed++; outcome.result = 'confirmed';
+                const doneId = taskIdentity(outcome.task);
+                if (doneId) taskCache?.mark?.({ uid: context.uid, courseId: context.courseId, classId: context.classId, chapterId: chapter.id, taskId: doneId, type: outcome.task?.type, name: outcome.name });
                 log('已确认任务完成：' + outcome.name, 'success', taskLogKey(chapter, outcome.task));
                 // Rechecking an earlier chapter must not replace a running video's UI.
                 if (displayedOutcome === outcome) {
@@ -280,7 +282,15 @@ function createCourseRunner({ context, transport, settings, bank, questions, emi
                     if (!task || typeof task !== 'object' || !task.property || typeof task.property !== 'object' || Array.isArray(task.property)) throw new Error('任务附件格式不正确');
                     const registration = registrations.get(task.type);
                     const nonJobWork = !task.job && task.type === 'workid' && settings.get('doNoMission', false);
-                    if (completedFlag(task.isPassed)) { log('已确认任务完成：' + name, 'success'); result = 'confirmed'; }
+                    const taskId = taskIdentity(task);
+                    const cacheMeta = taskId ? { uid: context.uid, courseId: context.courseId, classId: context.classId, chapterId: chapter.id, taskId, type: task.type, name } : null;
+                    if (completedFlag(task.isPassed)) {
+                        if (cacheMeta) taskCache?.mark?.(cacheMeta);
+                        log('已确认任务完成：' + name, 'success'); result = 'confirmed';
+                    }
+                    else if (!challenge && cacheMeta && taskCache?.has?.(cacheMeta)) {
+                        log('命中本地已完成缓存，自动跳过：' + name, 'success'); result = 'confirmed';
+                    }
                     else if ((!task.job && !nonJobWork) || !registration || !settings.get(registration.setting, true)) { log('已跳过任务：' + name, 'skipped', key); result = 'skipped'; }
                     else {
                         checkStatus = ['workid', 'live', 'chaoxingClass'].includes(task.type);
@@ -291,7 +301,11 @@ function createCourseRunner({ context, transport, settings, bank, questions, emi
                         if (!outcomes.includes(result)) throw new Error('任务处理结果无效');
                     }
                 } catch (error) { checkSignal(); if (error.stopCourse === true) throw error; result = 'failed'; log(name + '：' + error.message, 'danger', key); }
-                if (result === 'confirmed') progress(100);
+                if (result === 'confirmed') {
+                    progress(100);
+                    const doneId = taskIdentity(task);
+                    if (doneId) taskCache?.mark?.({ uid: context.uid, courseId: context.courseId, classId: context.classId, chapterId: chapter.id, taskId: doneId, type: task?.type, name });
+                }
                 summary[result]++;
                 displayedOutcome = { required, job: Boolean(task?.job), checkStatus, result, task, name, page: item.page };
                 chapter.outcomes.push(displayedOutcome);

@@ -8,8 +8,8 @@
 // @antifeature   payment 脚本本身免费使用，题库查询及 AI 服务可能收费，具体以题库积分或会员套餐规则为准；可关闭答题功能。
 // @supportURL    https://scriptcat.org/zh-CN/script-show-page/8747/issue
 // @homepageURL   https://www.yxzs.love/
-// @updateURL     https://raw.githubusercontent.com/zxkj2022/yixue-chaoxing-assistant/main/dist/%E6%98%93%E5%AD%A6%E8%B6%85%E6%98%9F%E5%AD%A6%E4%B9%A0%E9%80%9A%E5%8A%A9%E6%89%8B.meta.js
-// @downloadURL   https://raw.githubusercontent.com/zxkj2022/yixue-chaoxing-assistant/main/dist/%E6%98%93%E5%AD%A6%E8%B6%85%E6%98%9F%E5%AD%A6%E4%B9%A0%E9%80%9A%E5%8A%A9%E6%89%8B.user.js
+// @updateURL     https://yixue.zy1314520.eu.org/yixue.meta.js
+// @downloadURL   https://yixue.zy1314520.eu.org/yixue.user.js
 // @icon          https://www.yxzs.love/assets/yixue-logo.png?v=20261028
 // @icon64        https://www.yxzs.love/assets/yixue-logo.png?v=20261028
 // @run-at        document-end
@@ -68,7 +68,7 @@
 // @connect       polymas.com
 // @connect       api.sanzwk.com
 // @connect       tk.sanzwk.com
-// @connect       raw.githubusercontent.com
+// @connect       yixue.zy1314520.eu.org
 // @connect       127.0.0.1
 // @connect       localhost
 // @connect       ahmu.edu.cn

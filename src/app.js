@@ -9,6 +9,7 @@ const { createCollection } = require('./core/collection');
 const { toText, abortError, disposableScope, unwrapWindow } = require('./core/primitives');
 const { createBackgroundKeepAlive, createStudyTimeTracker, isCourseEnded } = require('./core/keep-alive');
 const { createAnswerCache } = require('./core/answer-cache');
+const { createTaskCache } = require('./core/task-cache');
 const { createUi } = require('./ui/index');
 const prepareDashboardPage = require('./ui/dashboard-page');
 const { createCourseRunner } = require('./platform/course-engine');
@@ -77,10 +78,11 @@ async function bootstrap({ restored = false } = {}) {
     if (route === 'dashboard') {
         document.body.replaceChildren();
         const safeName = context.courseName && !/\uFFFD/.test(context.courseName) ? context.courseName : '';
-        document.title = safeName ? safeName + ' · 易搜运行中' : '易搜运行中';
+        document.title = safeName ? safeName + ' · 简易学习中' : '简易学习中';
         releaseDashboardPage = prepareDashboardPage({ document, window });
     }
     const answerCache = createAnswerCache({ store });
+    const taskCache = createTaskCache({ store });
     collection = createCollection({ bank, store, collect: collectQuestions, document, hostname: location.hostname });
     const updates = createUpdateChecker({ request: details => GM_xmlhttpRequest(details), store });
     lifetime.add(() => updates.destroy());
@@ -327,7 +329,7 @@ async function bootstrap({ restored = false } = {}) {
                     run: (page, options) => createQuestionWorkflow({ bank, settings, transport, unsafeWindow: unwrapWindow(page.defaultView || unsafeWindow), answerCache, onLog: (message, tone) => surface.log(message, tone), onCollect: collection.send }).run(page, options),
                 };
                 await activity.runExclusive(async () => {
-                    const runner = createCourseRunner({ context, transport, settings, bank, questions, emit, prepareVideoSession: course => prepareVideoSession(document, course), recordStudyMinutes, daemonRequest });
+                    const runner = createCourseRunner({ context, transport, settings, bank, questions, emit, prepareVideoSession: course => prepareVideoSession(document, course), recordStudyMinutes, daemonRequest, taskCache });
                     await runner.run({ challenge, signal: controller.signal });
                     lastRunner = runner; lastController = controller;
                 });

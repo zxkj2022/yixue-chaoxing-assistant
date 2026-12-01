@@ -66,18 +66,20 @@ function videoFixture({ rate = 1, duration = 300, property = {}, report } = {}) 
     };
     return state;
 }
-test('saved speed changes apply to the current video at the next heartbeat', async () => {
+test('saved speed changes apply to the current video at the next heartbeat and slow to 1x for the final 10 seconds', async () => {
     const s = videoFixture();
     s.onWait = () => { s.rate = 4; };
     assert.equal(await runVideo(s.task, s.env), 'confirmed');
-    assert.deepEqual(s.reports.map(url => Number(url.searchParams.get('playingTime'))), [0, 240, 300]);
-    assert.deepEqual(s.waits, [60000, 15000]);
+    assert.deepEqual(s.reports.map(url => Number(url.searchParams.get('playingTime'))), [0, 240, 290, 300]);
+    assert.deepEqual(s.waits, [60000, 13000, 10000]);
 });
-test('restricted speed applies the configured rate directly and logs a risk warning', async () => {
+test('restricted speed applies the configured rate directly with 10s 1x tail and logs a risk warning', async () => {
     const s = videoFixture({ rate: 8, duration: 61, property: { doublespeed: 0, fastforward: true } });
     assert.equal(await runVideo(s.task, s.env), 'confirmed');
-    assert.deepEqual(s.reports.map(url => Number(url.searchParams.get('playingTime'))), [0, 61]);
+    assert.deepEqual(s.reports.map(url => Number(url.searchParams.get('playingTime'))), [0, 51, 61]);
+    assert.deepEqual(s.waits, [7000, 10000]);
     assert.ok(s.logs.some(item => /限制倍速.*8 倍/.test(item.message)));
+    assert.ok(s.logs.some(item => /自动恢复 1 倍速/.test(item.message)));
 });
 test('abort during the heartbeat stops reporting and clears the remaining time', async () => {
     const s = videoFixture();
