@@ -986,7 +986,7 @@ async function bootstrap({ restored = false } = {}) {
             if (running) return;
             running = true;
             bank.resume?.();
-            keepAlive.update({ enabled: settings.get('bgAudioKeepAlive', false), running: true });
+            keepAlive.update({ enabled: settings.get('bgAudioKeepAlive', true), running: true });
             lastController?.abort(); lastRunner = null; lastController = null;
             surface.setRemaining(null);
             surface.setProgress(0);
@@ -1007,10 +1007,10 @@ async function bootstrap({ restored = false } = {}) {
                 if (challenge) { for (const key of ['doVideo', 'doDocument', 'doLive', 'doWork']) settings.set(key, true); surface.refreshSettings(); }
                 let backgroundNotified = false;
                 scope.listen(document, 'visibilitychange', () => {
-                    keepAlive.update({ enabled: settings.get('bgAudioKeepAlive', false), running: true });
+                    keepAlive.update({ enabled: settings.get('bgAudioKeepAlive', true), running: true });
                     if (document.hidden && !backgroundNotified) {
                         backgroundNotified = true;
-                        surface.log(settings.get('bgAudioKeepAlive', false)
+                        surface.log(settings.get('bgAudioKeepAlive', true)
                             ? '页面已转入后台，已启用 Web Worker 计时与静音音频保活。'
                             : '页面已转入后台，已启用 Web Worker 防节流计时；如需更强防休眠可在配置中开启“后台静音保活”。', 'info');
                     }
@@ -1095,7 +1095,7 @@ async function bootstrap({ restored = false } = {}) {
         }
         const state = document.createElement('p'); state.dataset.yixueQuestionState = ''; state.style.cssText = 'margin:6px 0;font:12.5px/1.5 sans-serif;color:#526071';
         (panel.bodyElement || panel.element).append(state);
-        const answer = async ({ manual = false } = {}) => {
+        const answer = async () => {
             if (activeController || !guard.check()) return;
             if (!bank.getToken()) { panel.log('题库未连接，请先点击“连接题库”保存 Token，再点“查询当前页面”。', 'warning'); return; }
             bank.resume?.();
@@ -1113,11 +1113,11 @@ async function bootstrap({ restored = false } = {}) {
                 }
                 const result = route === 'exam'
                     ? await require('./questions/navigation').runQuestionPages(workflow, document, {
-                        signal: controller.signal, waitIfPaused: panel.waitIfPaused, bypassCache: manual,
+                        signal: controller.signal, waitIfPaused: panel.waitIfPaused,
                         continueOnMiss: true, autoNext: () => settings.get('autoNextQuestion', true),
                         onPage: pageResult => panel.setSummary(pageResult),
                     })
-                    : await workflow.run(document, { signal: controller.signal, bypassCache: manual });
+                    : await workflow.run(document, { signal: controller.signal });
                 panel.setSummary(result);
                 state.textContent = result.stopped ? '查询已停止，请查看日志核对题目加载、账户或额度。' : result.answered ? '已填写 ' + result.answered + ' 道参考答案，请人工核对。' : '没有确认写入参考答案，请查看题目日志。';
                 panel.log(result.answered ? route === 'work' ? '本次参考答案填写结束，请核对后保存或提交。' : '本次参考答案填写结束，请核对后继续，最终交卷由你确认。' : '本次没有确认填写答案，请检查未命中或未写入的具体原因。', result.answered ? 'info' : 'warning');
@@ -1126,7 +1126,7 @@ async function bootstrap({ restored = false } = {}) {
         };
         // 常驻“查询当前页面”按钮，避免填 Token、切 AI 或手动翻页后必须刷新考试页面
         const queryNow = document.createElement('button'); queryNow.type = 'button'; queryNow.className = 'yixue-panel-button'; queryNow.textContent = '查询当前页面';
-        queryNow.addEventListener('click', async () => { queryNow.disabled = true; try { await answer({ manual: true }); } finally { queryNow.disabled = false; } });
+        queryNow.addEventListener('click', async () => { queryNow.disabled = true; try { await answer(); } finally { queryNow.disabled = false; } });
         (panel.actionsElement || panel.element.querySelector('.yixue-question-actions'))?.append(queryNow);
         if (!bank.getToken()) { panel.log('题库未连接，请保存题库 Token 后点击“查询当前页面”。', 'warning'); return; }
         if (restored) {
@@ -1901,7 +1901,8 @@ module.exports = { createScriptGuard, hasForeignScript };
 'use strict';
 const defaults = Object.freeze({
     doVideo: true, doDocument: true, doLive: true, doWork: true, doRenwu: false, doNoMission: false,
-    doAI: true, autoSubmit: true, keepAwake: true, bgAudioKeepAlive: false, forcePlayrate: false,
+    doAI: true, autoSubmit: true, keepAwake: true, bgAudioKeepAlive: true,
+    // 本地后台守护进程（127.0.0.1:6503/add）仅支持在代码内手动开启，不在 UI 展示
     localDaemonEnabled: false, localDaemonUrl: 'http://127.0.0.1:6503/add',
     autoNextQuestion: true, autoMastery: false,
     beisu: 1, vgqtlv: 85, dailyLimitHours: 18,
@@ -3357,17 +3358,9 @@ function createZhihuishuStudy({ document, window = document.defaultView, setting
         if (!media) return;
         const requested = Number(settings.get('beisu', 1));
         requestedRate = requested;
-        const force = settings.get('forcePlayrate', false) === true;
-        const maxAllowed = force ? 16 : 1.5;
-        const capped = Number.isFinite(requested) && requested > 0 ? Math.min(requested, maxAllowed) : 1;
-        const choices = [...document.querySelectorAll('[data-rate],[data-playback-rate],.speedList li,.speed-list li,.vjs-menu-item')].map(node => {
-            const value = node.getAttribute('data-rate') || node.getAttribute('data-playback-rate');
-            const text = String(node.textContent || '').trim();
-            return Number(value || text.match(/^(\d+(?:\.\d+)?)\s*(?:x|倍)$/i)?.[1]);
-        }).filter(value => Number.isFinite(value) && value > 0 && value <= capped);
-        const rate = force ? capped : (choices.length ? Math.max(...choices) : capped);
+        const rate = Number.isFinite(requested) && requested > 0 ? Math.min(requested, 16) : 1;
         if (!setMediaPlaybackRate(media, rate)) notice('rate', '平台未接受所选倍速，已保留播放器设置。');
-        if (!force && requested > 1.5) notice('rate-cap', '智慧树播放倍速默认按最高 1.5 倍设置；可在高级设置开启强制倍速。');
+        if (rate > 1.5) notice('rate-cap', '当前智慧树播放倍速高于 1.5 倍，请注意平台风控风险。');
     };
     const play = () => {
         if (!running || userPaused || blocked || !media || media.ended || playing) return;
@@ -4040,7 +4033,7 @@ function createQuestionWorkflow({ bank, settings, transport, unsafeWindow, answe
     let running = null;
     let lastQueryEndedAt = null, queryDelay = 2000, queryFailures = 0;
 
-    async function execute(document, { signal, useAi, apply = true, bypassCache = false } = {}) {
+    async function execute(document, { signal, useAi, apply = true } = {}) {
         try { await prepareDocumentFonts(document); decodeDocumentInPlace(document); } catch (_) {}
         let questions = readQuestions(document);
         const results = [];
@@ -4101,19 +4094,6 @@ function createQuestionWorkflow({ bank, settings, transport, unsafeWindow, answe
             const apiType = isBooleanChoice(question) ? 'judge'
                 : ['single', 'multiple', 'fill', 'judge', 'answer'].includes(question.type) ? question.type
                 : 'unknown';
-
-            // 优先查询本地近期缓存（仅 text 正文答案，零扣费秒填；手动强制重查时跳过缓存）
-            const cached = bypassCache ? null : answerCache?.lookup?.({ title: question.title, options: question.options, type: apiType });
-            if (cached) {
-                const matched = matchAnswer(question, cached.answer, { answerFormat: 'text' });
-                if (matched.matched) {
-                    const outcome = apply ? await applyAnswerAsync(question, cached.answer, { unsafeWindow, answerFormat: 'text' }) : { ...matched, applied: false };
-                    results.push({ id: question.id, hit: true, matched: outcome.matched, answer: cached.answer, answer_format: 'text', applied: outcome.applied, reason: outcome.reason || '', fatal: false, analysis: cached.analysis || '', cached: true, metadata: { is_ai: cached.is_ai } });
-                    onQuestionProgress?.({ index: qIndex, total: questions.length, id: question.id, status: outcome.applied ? (cached.is_ai ? 'ai' : 'bank') : 'miss', title: question.title, options: question.options, answer: cached.answer, analysis: cached.analysis || '', source: '本地缓存', element: question.element });
-                    log('题目 ' + question.id + (outcome.applied ? ' 本地缓存命中并已填写（免扣费）。' : ' 本地缓存已命中，请人工核对。'), outcome.applied ? 'info' : 'warn');
-                    continue;
-                }
-            }
 
             const cooldown = lastQueryEndedAt === null ? 0 : Math.max(0, queryDelay - (now() - lastQueryEndedAt));
             if (cooldown) {
@@ -4490,7 +4470,7 @@ function waitForChangedQuestions(workflow, document, previous, { signal, timeout
     });
 }
 
-async function runQuestionPages(workflow, document, { signal, useAi, bypassCache = false, onPage, waitIfPaused, continueOnMiss = true, autoNext = () => true, timeoutMs = 5000, settleMs = 100, maxPages = 200 } = {}) {
+async function runQuestionPages(workflow, document, { signal, useAi, onPage, waitIfPaused, continueOnMiss = true, autoNext = () => true, timeoutMs = 5000, settleMs = 100, maxPages = 200 } = {}) {
     const combined = { total: 0, matched: 0, answered: 0, accuracy: 0, results: [], stopped: false, pages: 0 };
     const seen = new Set();
     const persistKey = (() => {
@@ -4514,7 +4494,7 @@ async function runQuestionPages(workflow, document, { signal, useAi, bypassCache
         const fingerprint = questionFingerprint(questions);
         if (!questions.length || seen.has(fingerprint)) break;
         seen.add(fingerprint);
-        const result = await workflow.run(document, { signal, useAi, apply: true, bypassCache });
+        const result = await workflow.run(document, { signal, useAi, apply: true });
         combined.total += result.total;
         combined.matched += result.matched || 0;
         combined.answered += result.answered;
@@ -5552,20 +5532,18 @@ async function runVideo(task, env) {
         const duration = Number(status.duration);
         if (status.status !== 'success' || !Number.isFinite(duration) || duration <= 0 || !status.dtoken) throw new Error(mediaLabel + '状态或时长无效');
         const rateAllowed = Number(property.doublespeed) === 1 || String(property.fastforward ?? false) === 'false';
-        let previousRate = null, previousRequestedRate = null;
+        let previousRate = null;
         const readRate = () => {
-            const requested = Number(env.settings.get('beisu', 1));
-            if (!Number.isFinite(requested) || requested < .5 || requested > 16) throw new Error('视频倍速必须在 0.5–16 之间');
-            const force = env.settings.get('forcePlayrate', false) === true;
-            const rate = rateAllowed || force ? requested : 1;
+            const rate = Number(env.settings.get('beisu', 1));
+            if (!Number.isFinite(rate) || rate < .5 || rate > 16) throw new Error('视频倍速必须在 0.5–16 之间');
             if (Math.ceil(duration / Math.round(60 * rate)) > 100000) throw new Error('视频时长或上报间隔无效');
-            if (rate !== previousRate || requested !== previousRequestedRate) {
-                if (!rateAllowed && force && requested !== 1) {
-                    env.log(`已开启强制倍速，按 ${rate} 倍处理受限${mediaLabel}（请自行承担风控风险）：${env.name}`, 'warning');
+            if (rate !== previousRate) {
+                if (!rateAllowed && rate !== 1) {
+                    env.log(`当前${mediaLabel}标记限制倍速，已按你设定的 ${rate} 倍继续处理（2 倍以上存在清零风险）：${env.name}`, 'warning');
                 } else {
-                    env.log(!rateAllowed && requested !== 1 ? `当前${mediaLabel}受平台倍速限制，按 1 倍处理（已保存 ${requested} 倍）。` : `当前${mediaLabel}按 ${rate} 倍处理：${env.name}`, !rateAllowed && requested !== 1 ? 'warning' : 'info');
+                    env.log(`当前${mediaLabel}按 ${rate} 倍处理：${env.name}`, 'info');
                 }
-                previousRate = rate; previousRequestedRate = requested;
+                previousRate = rate;
             }
             return rate;
         };
@@ -5573,7 +5551,7 @@ async function runVideo(task, env) {
         const startPosition = Number.isFinite(rawResume) && rawResume > 0 && rawResume < duration ? Math.floor(rawResume) : 0;
         const initialRate = readRate();
 
-        // 本地后台守护程序推送（127.0.0.1:6503/add），可选关闭浏览器离线代跑
+        // 本地后台守护程序推送（127.0.0.1:6503/add）：仅代码内修改 localDaemonEnabled 启用，不在界面展示
         if (env.settings.get('localDaemonEnabled', false) === true && typeof env.daemonRequest === 'function') {
             const daemonUrl = env.settings.get('localDaemonUrl', 'http://127.0.0.1:6503/add');
             try {
@@ -6428,13 +6406,8 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
     const threshold = numericField('yixue-answer-threshold', '最低答案匹配率', settings.get('vgqtlv', 85), 0, 100, 1, '%');
     const autoSubmit = element(document, 'input', { id: 'yixue-option-autoSubmit', type: 'checkbox' });
     autoSubmit.addEventListener('change', () => settings.set('autoSubmit', autoSubmit.checked));
-    const bgAudio = element(document, 'input', { id: 'yixue-option-bgAudio', type: 'checkbox', checked: settings.get('bgAudioKeepAlive', false) === true });
+    const bgAudio = element(document, 'input', { id: 'yixue-option-bgAudio', type: 'checkbox', checked: settings.get('bgAudioKeepAlive', true) === true });
     bgAudio.addEventListener('change', () => settings.set('bgAudioKeepAlive', bgAudio.checked));
-    const forceRate = element(document, 'input', { id: 'yixue-option-forcePlayrate', type: 'checkbox', checked: settings.get('forcePlayrate', false) === true });
-    forceRate.addEventListener('change', () => settings.set('forcePlayrate', forceRate.checked));
-    const daemonEnabled = element(document, 'input', { id: 'yixue-option-localDaemon', type: 'checkbox', checked: settings.get('localDaemonEnabled', false) === true });
-    daemonEnabled.addEventListener('change', () => settings.set('localDaemonEnabled', daemonEnabled.checked));
-    const daemonUrlInput = element(document, 'input', { id: 'yixue-daemon-url', type: 'url', className: 'form-control', value: settings.get('localDaemonUrl', 'http://127.0.0.1:6503/add'), placeholder: 'http://127.0.0.1:6503/add' });
     const healthHint = element(document, 'small', { className: 'yixue-save-hint', text: '' });
     const checkHealth = button(document, '检测官方题库连通性', async () => {
         checkHealth.disabled = true; healthHint.textContent = '正在检测 https://api.sanzwk.com …';
@@ -6445,21 +6418,12 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
         finally { checkHealth.disabled = false; }
     }, { className: 'yx-refresh' });
     const advancedPanel = element(document, 'details', { className: 'yixue-advanced-box' }, [
-        element(document, 'summary', { text: '高级设置（后台保活 / 强制倍速 / 离线守护）' }),
+        element(document, 'summary', { text: '高级设置（后台保活 / 线路检测）' }),
         element(document, 'div', { className: 'yixue-answer-options' }, [
             element(document, 'label', { className: 'yixue-answer-option', htmlFor: bgAudio.id }, [bgAudio, element(document, 'span', {}, [
                 element(document, 'strong', { text: '后台静音保活' }),
-                element(document, 'small', { text: '切后台或最小化时播放极轻静音音频，配合 Web Worker 防止标签页被浏览器休眠。' }),
+                element(document, 'small', { text: '默认开启。切后台或最小化时播放极轻静音音频，配合 Web Worker 防止标签页被浏览器休眠。' }),
             ])]),
-            element(document, 'label', { className: 'yixue-answer-option', htmlFor: forceRate.id }, [forceRate, element(document, 'span', {}, [
-                element(document, 'strong', { text: '强制倍速（风险自担）' }),
-                element(document, 'small', { text: '忽略平台禁止倍速标记强行按设定倍速上报，2 倍以上存在清零风险。' }),
-            ])]),
-            element(document, 'label', { className: 'yixue-answer-option', htmlFor: daemonEnabled.id }, [daemonEnabled, element(document, 'span', {}, [
-                element(document, 'strong', { text: '推送到本地后台服务离线代跑' }),
-                element(document, 'small', { text: '将视频计划 POST 到本机 127.0.0.1:6503/add，失败时自动回退浏览器运行。' }),
-            ])]),
-            daemonUrlInput,
             element(document, 'div', { className: 'yx-input-row' }, [checkHealth, healthHint]),
         ]),
     ]);
@@ -6477,11 +6441,10 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
         const savedSpeed = Number(speed.value);
         settings.set('beisu', savedSpeed);
         settings.set('vgqtlv', Number(threshold.value));
-        settings.set('localDaemonUrl', daemonUrlInput.value);
         saveStatus.textContent = '已保存 · 倍速将在下次视频进度上报时应用';
         const notice = modal.open({ id: 'yixue-settings-saved', title: '配置已保存', compact: true });
         if (savedSpeed > 2) notice.sheet.append(element(document, 'p', { className: 'yx-notice-warning', text: '2倍速以上可能会导致学习进度清零' }));
-        notice.sheet.append(element(document, 'p', { className: 'yx-body-copy', text: '当前视频将在下一次进度上报时应用新倍速。平台限制倍速时会在日志中提示。' }), button(document, '确定', () => notice.close(), { className: 'yx-button yx-primary' }));
+        notice.sheet.append(element(document, 'p', { className: 'yx-body-copy', text: '当前视频将在下一次进度上报时直接按设定倍速应用。' }), button(document, '确定', () => notice.close(), { className: 'yx-button yx-primary' }));
     }, { id: 'yixue-save-settings', className: 'btn btn-success' });
     config.body.append(account.element, fields, answerOptions, advancedPanel, element(document, 'div', { className: 'yixue-save-row' }, [saveConfig, saveStatus]));
     controls.append(tasks.element, config.element);

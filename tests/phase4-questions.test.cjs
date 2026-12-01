@@ -51,7 +51,7 @@ test('local 200-entry answer cache reuses text answers only and filters by time 
     assert.equal(cache.list().length, 0);
 });
 
-test('daily study time tracker and course-ended detector behave accurately', () => {
+test('daily study time tracker, course-ended detector, and default settings behave accurately', () => {
     const map = new Map();
     const store = { read: (k, f) => map.has(k) ? map.get(k) : f, write: (k, v) => map.set(k, v) };
     const tracker = createStudyTimeTracker({ store, uid: '12345', courseId: '99' });
@@ -59,4 +59,8 @@ test('daily study time tracker and course-ended detector behave accurately', () 
     assert.equal(tracker.status(18).overLimit, true);
     assert.equal(isCourseEnded('提示：本课程已结课，无法继续学习'), true);
     assert.equal(isCourseEnded('正常进行中的课程'), false);
+    const { defaults } = require('../src/core/settings');
+    assert.equal(defaults.bgAudioKeepAlive, true);
+    assert.equal('forcePlayrate' in defaults, false);
+    assert.equal(defaults.localDaemonEnabled, false);
 });

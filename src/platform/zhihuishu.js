@@ -251,17 +251,9 @@ function createZhihuishuStudy({ document, window = document.defaultView, setting
         if (!media) return;
         const requested = Number(settings.get('beisu', 1));
         requestedRate = requested;
-        const force = settings.get('forcePlayrate', false) === true;
-        const maxAllowed = force ? 16 : 1.5;
-        const capped = Number.isFinite(requested) && requested > 0 ? Math.min(requested, maxAllowed) : 1;
-        const choices = [...document.querySelectorAll('[data-rate],[data-playback-rate],.speedList li,.speed-list li,.vjs-menu-item')].map(node => {
-            const value = node.getAttribute('data-rate') || node.getAttribute('data-playback-rate');
-            const text = String(node.textContent || '').trim();
-            return Number(value || text.match(/^(\d+(?:\.\d+)?)\s*(?:x|倍)$/i)?.[1]);
-        }).filter(value => Number.isFinite(value) && value > 0 && value <= capped);
-        const rate = force ? capped : (choices.length ? Math.max(...choices) : capped);
+        const rate = Number.isFinite(requested) && requested > 0 ? Math.min(requested, 16) : 1;
         if (!setMediaPlaybackRate(media, rate)) notice('rate', '平台未接受所选倍速，已保留播放器设置。');
-        if (!force && requested > 1.5) notice('rate-cap', '智慧树播放倍速默认按最高 1.5 倍设置；可在高级设置开启强制倍速。');
+        if (rate > 1.5) notice('rate-cap', '当前智慧树播放倍速高于 1.5 倍，请注意平台风控风险。');
     };
     const play = () => {
         if (!running || userPaused || blocked || !media || media.ended || playing) return;

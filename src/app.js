@@ -281,7 +281,7 @@ async function bootstrap({ restored = false } = {}) {
             if (running) return;
             running = true;
             bank.resume?.();
-            keepAlive.update({ enabled: settings.get('bgAudioKeepAlive', false), running: true });
+            keepAlive.update({ enabled: settings.get('bgAudioKeepAlive', true), running: true });
             lastController?.abort(); lastRunner = null; lastController = null;
             surface.setRemaining(null);
             surface.setProgress(0);
@@ -302,10 +302,10 @@ async function bootstrap({ restored = false } = {}) {
                 if (challenge) { for (const key of ['doVideo', 'doDocument', 'doLive', 'doWork']) settings.set(key, true); surface.refreshSettings(); }
                 let backgroundNotified = false;
                 scope.listen(document, 'visibilitychange', () => {
-                    keepAlive.update({ enabled: settings.get('bgAudioKeepAlive', false), running: true });
+                    keepAlive.update({ enabled: settings.get('bgAudioKeepAlive', true), running: true });
                     if (document.hidden && !backgroundNotified) {
                         backgroundNotified = true;
-                        surface.log(settings.get('bgAudioKeepAlive', false)
+                        surface.log(settings.get('bgAudioKeepAlive', true)
                             ? '页面已转入后台，已启用 Web Worker 计时与静音音频保活。'
                             : '页面已转入后台，已启用 Web Worker 防节流计时；如需更强防休眠可在配置中开启“后台静音保活”。', 'info');
                     }
@@ -390,7 +390,7 @@ async function bootstrap({ restored = false } = {}) {
         }
         const state = document.createElement('p'); state.dataset.yixueQuestionState = ''; state.style.cssText = 'margin:6px 0;font:12.5px/1.5 sans-serif;color:#526071';
         (panel.bodyElement || panel.element).append(state);
-        const answer = async ({ manual = false } = {}) => {
+        const answer = async () => {
             if (activeController || !guard.check()) return;
             if (!bank.getToken()) { panel.log('题库未连接，请先点击“连接题库”保存 Token，再点“查询当前页面”。', 'warning'); return; }
             bank.resume?.();
@@ -408,11 +408,11 @@ async function bootstrap({ restored = false } = {}) {
                 }
                 const result = route === 'exam'
                     ? await require('./questions/navigation').runQuestionPages(workflow, document, {
-                        signal: controller.signal, waitIfPaused: panel.waitIfPaused, bypassCache: manual,
+                        signal: controller.signal, waitIfPaused: panel.waitIfPaused,
                         continueOnMiss: true, autoNext: () => settings.get('autoNextQuestion', true),
                         onPage: pageResult => panel.setSummary(pageResult),
                     })
-                    : await workflow.run(document, { signal: controller.signal, bypassCache: manual });
+                    : await workflow.run(document, { signal: controller.signal });
                 panel.setSummary(result);
                 state.textContent = result.stopped ? '查询已停止，请查看日志核对题目加载、账户或额度。' : result.answered ? '已填写 ' + result.answered + ' 道参考答案，请人工核对。' : '没有确认写入参考答案，请查看题目日志。';
                 panel.log(result.answered ? route === 'work' ? '本次参考答案填写结束，请核对后保存或提交。' : '本次参考答案填写结束，请核对后继续，最终交卷由你确认。' : '本次没有确认填写答案，请检查未命中或未写入的具体原因。', result.answered ? 'info' : 'warning');
@@ -421,7 +421,7 @@ async function bootstrap({ restored = false } = {}) {
         };
         // 常驻“查询当前页面”按钮，避免填 Token、切 AI 或手动翻页后必须刷新考试页面
         const queryNow = document.createElement('button'); queryNow.type = 'button'; queryNow.className = 'yixue-panel-button'; queryNow.textContent = '查询当前页面';
-        queryNow.addEventListener('click', async () => { queryNow.disabled = true; try { await answer({ manual: true }); } finally { queryNow.disabled = false; } });
+        queryNow.addEventListener('click', async () => { queryNow.disabled = true; try { await answer(); } finally { queryNow.disabled = false; } });
         (panel.actionsElement || panel.element.querySelector('.yixue-question-actions'))?.append(queryNow);
         if (!bank.getToken()) { panel.log('题库未连接，请保存题库 Token 后点击“查询当前页面”。', 'warning'); return; }
         if (restored) {

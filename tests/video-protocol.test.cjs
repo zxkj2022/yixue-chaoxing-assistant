@@ -63,13 +63,13 @@ test('short final segment waits only for the remaining time and ticks countdown 
     assert.equal(new URL(f.reports[0]).searchParams.get('isdrag'), '0');
     assert.equal(new URL(f.reports.at(-1)).searchParams.get('isdrag'), '4');
 });
-test('video resumes from playTime, supports forcePlayrate, audio Referer, and optional local daemon push', async () => {
+test('video resumes from playTime, applies configured speed directly, uses audio Referer, and supports code-only local daemon push', async () => {
     const f = fixture({ isPassed: true }, { duration: 180, rate: 4 });
     f.task.type = 'audio';
     f.task.playTime = 60;
     f.task.property = { objectid: 'object', doublespeed: 0, fastforward: 'true', module: 'insertaudio' };
     const seenHeaders = [];
-    f.env.settings = { get: (key, fallback) => ({ beisu: 4, forcePlayrate: true, localDaemonEnabled: false })[key] ?? fallback };
+    f.env.settings = { get: (key, fallback) => ({ beisu: 4, localDaemonEnabled: false })[key] ?? fallback };
     f.env.requestJSON = async (url, _p, headers) => {
         if (url.startsWith('/ananas/status')) { seenHeaders.push(headers); return { status: 'success', duration: 180, objectid: 'object', dtoken: 'private' }; }
         f.reports.push(url); return { isPassed: true };
@@ -77,9 +77,9 @@ test('video resumes from playTime, supports forcePlayrate, audio Referer, and op
     assert.equal(await runVideo(f.task, f.env), 'confirmed');
     assert.match(seenHeaders[0].Referer, /\/ananas\/modules\/audio\/index\.html/);
     assert.equal(new URL(f.reports[0]).searchParams.get('playingTime'), '60');
-    assert.ok(f.logs.some(item => /强制倍速/.test(item.message)));
+    assert.ok(f.logs.some(item => /4 倍继续处理/.test(item.message)));
 
-    // 本地后台守护推送（127.0.0.1:6503/add）
+    // 本地后台守护推送（127.0.0.1:6503/add，代码级开关）
     const pushed = [];
     f.env.settings = { get: (key, fallback) => ({ beisu: 2, localDaemonEnabled: true, localDaemonUrl: 'http://127.0.0.1:6503/add' })[key] ?? fallback };
     f.env.daemonRequest = async (url, payload) => { pushed.push({ url, payload }); return { status: '1' }; };

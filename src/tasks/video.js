@@ -67,20 +67,18 @@ async function runVideo(task, env) {
         const duration = Number(status.duration);
         if (status.status !== 'success' || !Number.isFinite(duration) || duration <= 0 || !status.dtoken) throw new Error(mediaLabel + '状态或时长无效');
         const rateAllowed = Number(property.doublespeed) === 1 || String(property.fastforward ?? false) === 'false';
-        let previousRate = null, previousRequestedRate = null;
+        let previousRate = null;
         const readRate = () => {
-            const requested = Number(env.settings.get('beisu', 1));
-            if (!Number.isFinite(requested) || requested < .5 || requested > 16) throw new Error('视频倍速必须在 0.5–16 之间');
-            const force = env.settings.get('forcePlayrate', false) === true;
-            const rate = rateAllowed || force ? requested : 1;
+            const rate = Number(env.settings.get('beisu', 1));
+            if (!Number.isFinite(rate) || rate < .5 || rate > 16) throw new Error('视频倍速必须在 0.5–16 之间');
             if (Math.ceil(duration / Math.round(60 * rate)) > 100000) throw new Error('视频时长或上报间隔无效');
-            if (rate !== previousRate || requested !== previousRequestedRate) {
-                if (!rateAllowed && force && requested !== 1) {
-                    env.log(`已开启强制倍速，按 ${rate} 倍处理受限${mediaLabel}（请自行承担风控风险）：${env.name}`, 'warning');
+            if (rate !== previousRate) {
+                if (!rateAllowed && rate !== 1) {
+                    env.log(`当前${mediaLabel}标记限制倍速，已按你设定的 ${rate} 倍继续处理（2 倍以上存在清零风险）：${env.name}`, 'warning');
                 } else {
-                    env.log(!rateAllowed && requested !== 1 ? `当前${mediaLabel}受平台倍速限制，按 1 倍处理（已保存 ${requested} 倍）。` : `当前${mediaLabel}按 ${rate} 倍处理：${env.name}`, !rateAllowed && requested !== 1 ? 'warning' : 'info');
+                    env.log(`当前${mediaLabel}按 ${rate} 倍处理：${env.name}`, 'info');
                 }
-                previousRate = rate; previousRequestedRate = requested;
+                previousRate = rate;
             }
             return rate;
         };
@@ -88,7 +86,7 @@ async function runVideo(task, env) {
         const startPosition = Number.isFinite(rawResume) && rawResume > 0 && rawResume < duration ? Math.floor(rawResume) : 0;
         const initialRate = readRate();
 
-        // 本地后台守护程序推送（127.0.0.1:6503/add），可选关闭浏览器离线代跑
+        // 本地后台守护程序推送（127.0.0.1:6503/add）：仅代码内修改 localDaemonEnabled 启用，不在界面展示
         if (env.settings.get('localDaemonEnabled', false) === true && typeof env.daemonRequest === 'function') {
             const daemonUrl = env.settings.get('localDaemonUrl', 'http://127.0.0.1:6503/add');
             try {

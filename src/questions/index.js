@@ -23,7 +23,7 @@ function createQuestionWorkflow({ bank, settings, transport, unsafeWindow, answe
     let running = null;
     let lastQueryEndedAt = null, queryDelay = 2000, queryFailures = 0;
 
-    async function execute(document, { signal, useAi, apply = true, bypassCache = false } = {}) {
+    async function execute(document, { signal, useAi, apply = true } = {}) {
         try { await prepareDocumentFonts(document); decodeDocumentInPlace(document); } catch (_) {}
         let questions = readQuestions(document);
         const results = [];
@@ -84,19 +84,6 @@ function createQuestionWorkflow({ bank, settings, transport, unsafeWindow, answe
             const apiType = isBooleanChoice(question) ? 'judge'
                 : ['single', 'multiple', 'fill', 'judge', 'answer'].includes(question.type) ? question.type
                 : 'unknown';
-
-            // 优先查询本地近期缓存（仅 text 正文答案，零扣费秒填；手动强制重查时跳过缓存）
-            const cached = bypassCache ? null : answerCache?.lookup?.({ title: question.title, options: question.options, type: apiType });
-            if (cached) {
-                const matched = matchAnswer(question, cached.answer, { answerFormat: 'text' });
-                if (matched.matched) {
-                    const outcome = apply ? await applyAnswerAsync(question, cached.answer, { unsafeWindow, answerFormat: 'text' }) : { ...matched, applied: false };
-                    results.push({ id: question.id, hit: true, matched: outcome.matched, answer: cached.answer, answer_format: 'text', applied: outcome.applied, reason: outcome.reason || '', fatal: false, analysis: cached.analysis || '', cached: true, metadata: { is_ai: cached.is_ai } });
-                    onQuestionProgress?.({ index: qIndex, total: questions.length, id: question.id, status: outcome.applied ? (cached.is_ai ? 'ai' : 'bank') : 'miss', title: question.title, options: question.options, answer: cached.answer, analysis: cached.analysis || '', source: '本地缓存', element: question.element });
-                    log('题目 ' + question.id + (outcome.applied ? ' 本地缓存命中并已填写（免扣费）。' : ' 本地缓存已命中，请人工核对。'), outcome.applied ? 'info' : 'warn');
-                    continue;
-                }
-            }
 
             const cooldown = lastQueryEndedAt === null ? 0 : Math.max(0, queryDelay - (now() - lastQueryEndedAt));
             if (cooldown) {

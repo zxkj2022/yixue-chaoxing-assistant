@@ -73,11 +73,11 @@ test('saved speed changes apply to the current video at the next heartbeat', asy
     assert.deepEqual(s.reports.map(url => Number(url.searchParams.get('playingTime'))), [0, 240, 300]);
     assert.deepEqual(s.waits, [60000, 15000]);
 });
-test('restricted speed reports the actual rate and retains the platform restriction', async () => {
+test('restricted speed applies the configured rate directly and logs a risk warning', async () => {
     const s = videoFixture({ rate: 8, duration: 61, property: { doublespeed: 0, fastforward: true } });
     assert.equal(await runVideo(s.task, s.env), 'confirmed');
-    assert.deepEqual(s.reports.map(url => Number(url.searchParams.get('playingTime'))), [0, 60, 61]);
-    assert.ok(s.logs.some(item => /平台.*1 倍/.test(item.message)));
+    assert.deepEqual(s.reports.map(url => Number(url.searchParams.get('playingTime'))), [0, 61]);
+    assert.ok(s.logs.some(item => /限制倍速.*8 倍/.test(item.message)));
 });
 test('abort during the heartbeat stops reporting and clears the remaining time', async () => {
     const s = videoFixture();

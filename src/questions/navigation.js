@@ -66,7 +66,7 @@ function waitForChangedQuestions(workflow, document, previous, { signal, timeout
     });
 }
 
-async function runQuestionPages(workflow, document, { signal, useAi, bypassCache = false, onPage, waitIfPaused, continueOnMiss = true, autoNext = () => true, timeoutMs = 5000, settleMs = 100, maxPages = 200 } = {}) {
+async function runQuestionPages(workflow, document, { signal, useAi, onPage, waitIfPaused, continueOnMiss = true, autoNext = () => true, timeoutMs = 5000, settleMs = 100, maxPages = 200 } = {}) {
     const combined = { total: 0, matched: 0, answered: 0, accuracy: 0, results: [], stopped: false, pages: 0 };
     const seen = new Set();
     const persistKey = (() => {
@@ -90,7 +90,7 @@ async function runQuestionPages(workflow, document, { signal, useAi, bypassCache
         const fingerprint = questionFingerprint(questions);
         if (!questions.length || seen.has(fingerprint)) break;
         seen.add(fingerprint);
-        const result = await workflow.run(document, { signal, useAi, apply: true, bypassCache });
+        const result = await workflow.run(document, { signal, useAi, apply: true });
         combined.total += result.total;
         combined.matched += result.matched || 0;
         combined.answered += result.answered;

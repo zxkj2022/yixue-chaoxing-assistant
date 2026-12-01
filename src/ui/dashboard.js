@@ -164,13 +164,8 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
     const threshold = numericField('yixue-answer-threshold', '最低答案匹配率', settings.get('vgqtlv', 85), 0, 100, 1, '%');
     const autoSubmit = element(document, 'input', { id: 'yixue-option-autoSubmit', type: 'checkbox' });
     autoSubmit.addEventListener('change', () => settings.set('autoSubmit', autoSubmit.checked));
-    const bgAudio = element(document, 'input', { id: 'yixue-option-bgAudio', type: 'checkbox', checked: settings.get('bgAudioKeepAlive', false) === true });
+    const bgAudio = element(document, 'input', { id: 'yixue-option-bgAudio', type: 'checkbox', checked: settings.get('bgAudioKeepAlive', true) === true });
     bgAudio.addEventListener('change', () => settings.set('bgAudioKeepAlive', bgAudio.checked));
-    const forceRate = element(document, 'input', { id: 'yixue-option-forcePlayrate', type: 'checkbox', checked: settings.get('forcePlayrate', false) === true });
-    forceRate.addEventListener('change', () => settings.set('forcePlayrate', forceRate.checked));
-    const daemonEnabled = element(document, 'input', { id: 'yixue-option-localDaemon', type: 'checkbox', checked: settings.get('localDaemonEnabled', false) === true });
-    daemonEnabled.addEventListener('change', () => settings.set('localDaemonEnabled', daemonEnabled.checked));
-    const daemonUrlInput = element(document, 'input', { id: 'yixue-daemon-url', type: 'url', className: 'form-control', value: settings.get('localDaemonUrl', 'http://127.0.0.1:6503/add'), placeholder: 'http://127.0.0.1:6503/add' });
     const healthHint = element(document, 'small', { className: 'yixue-save-hint', text: '' });
     const checkHealth = button(document, '检测官方题库连通性', async () => {
         checkHealth.disabled = true; healthHint.textContent = '正在检测 https://api.sanzwk.com …';
@@ -181,21 +176,12 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
         finally { checkHealth.disabled = false; }
     }, { className: 'yx-refresh' });
     const advancedPanel = element(document, 'details', { className: 'yixue-advanced-box' }, [
-        element(document, 'summary', { text: '高级设置（后台保活 / 强制倍速 / 离线守护）' }),
+        element(document, 'summary', { text: '高级设置（后台保活 / 线路检测）' }),
         element(document, 'div', { className: 'yixue-answer-options' }, [
             element(document, 'label', { className: 'yixue-answer-option', htmlFor: bgAudio.id }, [bgAudio, element(document, 'span', {}, [
                 element(document, 'strong', { text: '后台静音保活' }),
-                element(document, 'small', { text: '切后台或最小化时播放极轻静音音频，配合 Web Worker 防止标签页被浏览器休眠。' }),
+                element(document, 'small', { text: '默认开启。切后台或最小化时播放极轻静音音频，配合 Web Worker 防止标签页被浏览器休眠。' }),
             ])]),
-            element(document, 'label', { className: 'yixue-answer-option', htmlFor: forceRate.id }, [forceRate, element(document, 'span', {}, [
-                element(document, 'strong', { text: '强制倍速（风险自担）' }),
-                element(document, 'small', { text: '忽略平台禁止倍速标记强行按设定倍速上报，2 倍以上存在清零风险。' }),
-            ])]),
-            element(document, 'label', { className: 'yixue-answer-option', htmlFor: daemonEnabled.id }, [daemonEnabled, element(document, 'span', {}, [
-                element(document, 'strong', { text: '推送到本地后台服务离线代跑' }),
-                element(document, 'small', { text: '将视频计划 POST 到本机 127.0.0.1:6503/add，失败时自动回退浏览器运行。' }),
-            ])]),
-            daemonUrlInput,
             element(document, 'div', { className: 'yx-input-row' }, [checkHealth, healthHint]),
         ]),
     ]);
@@ -213,11 +199,10 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
         const savedSpeed = Number(speed.value);
         settings.set('beisu', savedSpeed);
         settings.set('vgqtlv', Number(threshold.value));
-        settings.set('localDaemonUrl', daemonUrlInput.value);
         saveStatus.textContent = '已保存 · 倍速将在下次视频进度上报时应用';
         const notice = modal.open({ id: 'yixue-settings-saved', title: '配置已保存', compact: true });
         if (savedSpeed > 2) notice.sheet.append(element(document, 'p', { className: 'yx-notice-warning', text: '2倍速以上可能会导致学习进度清零' }));
-        notice.sheet.append(element(document, 'p', { className: 'yx-body-copy', text: '当前视频将在下一次进度上报时应用新倍速。平台限制倍速时会在日志中提示。' }), button(document, '确定', () => notice.close(), { className: 'yx-button yx-primary' }));
+        notice.sheet.append(element(document, 'p', { className: 'yx-body-copy', text: '当前视频将在下一次进度上报时直接按设定倍速应用。' }), button(document, '确定', () => notice.close(), { className: 'yx-button yx-primary' }));
     }, { id: 'yixue-save-settings', className: 'btn btn-success' });
     config.body.append(account.element, fields, answerOptions, advancedPanel, element(document, 'div', { className: 'yixue-save-row' }, [saveConfig, saveStatus]));
     controls.append(tasks.element, config.element);
