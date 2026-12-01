@@ -76,9 +76,137 @@ function validFont(bytes) {
 }
 
 function fontSource(document) {
-    const rules = Array.from(document.querySelectorAll('style')).map(node => node.textContent).filter(text => text.includes('font-cxsecret')).join('\n');
-    const faces = [...rules.matchAll(/@font-face\s*\{[^}]*\}/gi)].map(match => match[0]).filter(rule => /font-family\s*:\s*(['"]?)font-cxsecret\1\s*[;}]/i.test(rule));
+    const chunks = Array.from(document.querySelectorAll('style')).map(node => node.textContent).filter(text => text.includes('font-cxsecret'));
+    try {
+        for (const sheet of Array.from(document.styleSheets || [])) {
+            let rules;
+            try { rules = sheet.cssRules; } catch (_) { continue; }
+            for (const rule of Array.from(rules || [])) {
+                const css = rule.cssText || '';
+                if (css.includes('font-cxsecret')) chunks.push(css);
+            }
+        }
+    } catch (_) {}
+    const faces = [...chunks.join('\n').matchAll(/@font-face\s*\{[^}]*\}/gi)].map(match => match[0]).filter(rule => /font-family\s*:\s*(['"]?)font-cxsecret\1\s*[;}]/i.test(rule));
     return faces.at(-1) || '';
+}
+
+function parseWoffHeader(bytes) {
+    if (bytes.length < 44) return null;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    if (view.getUint32(0) !== 0x774f4646) return null; // 'wOFF'
+    const flavor = view.getUint32(4);
+    const numTables = view.getUint16(12);
+    const totalSfntSize = view.getUint32(16);
+    if (flavor !== 0x00010000 || !numTables || numTables > 64 || totalSfntSize > MAX_FONT_BYTES || 44 + numTables * 20 > bytes.length) return null;
+    const entries = [];
+    for (let i = 0; i < numTables; i++) {
+        const at = 44 + i * 20;
+        const tag = view.getUint32(at);
+        const offset = view.getUint32(at + 4);
+        const compLength = view.getUint32(at + 8);
+        const origLength = view.getUint32(at + 12);
+        const origChecksum = view.getUint32(at + 16);
+        if (offset + compLength > bytes.length || compLength > origLength || origLength > MAX_FONT_BYTES) return null;
+        entries.push({ tag, offset, compLength, origLength, origChecksum });
+    }
+    return { flavor, numTables, totalSfntSize, entries };
+}
+
+function buildSfntFromTables(header, decodedTables) {
+    const tableDirSize = 12 + header.numTables * 16;
+    let totalSize = tableDirSize;
+    for (const table of decodedTables) totalSize += (table.length + 3) & ~3;
+    if (totalSize > MAX_FONT_BYTES) return null;
+    const out = new Uint8Array(totalSize);
+    const view = new DataView(out.buffer);
+    view.setUint32(0, header.flavor);
+    view.setUint16(4, header.numTables);
+    let maxPow2 = 1, entrySelector = 0;
+    while (maxPow2 * 2 <= header.numTables) { maxPow2 *= 2; entrySelector++; }
+    view.setUint16(6, maxPow2 * 16);
+    view.setUint16(8, entrySelector);
+    view.setUint16(10, header.numTables * 16 - maxPow2 * 16);
+    let cursor = tableDirSize;
+    for (let i = 0; i < header.entries.length; i++) {
+        const meta = header.entries[i], data = decodedTables[i];
+        const dir = 12 + i * 16;
+        view.setUint32(dir, meta.tag);
+        view.setUint32(dir + 4, meta.origChecksum);
+        view.setUint32(dir + 8, cursor);
+        view.setUint32(dir + 12, data.length);
+        out.set(data, cursor);
+        cursor += (data.length + 3) & ~3;
+    }
+    return out;
+}
+
+function unpackUncompressedWoff(bytes) {
+    const header = parseWoffHeader(bytes);
+    if (!header || header.entries.some(e => e.compLength !== e.origLength)) return null;
+    const tables = header.entries.map(e => bytes.subarray(e.offset, e.offset + e.origLength));
+    return buildSfntFromTables(header, tables);
+}
+
+async function inflateZlib(slice) {
+    if (typeof DecompressionStream !== 'function') return null;
+    const stream = new Blob([slice]).stream().pipeThrough(new DecompressionStream('deflate'));
+    const buffer = await new Response(stream).arrayBuffer();
+    return new Uint8Array(buffer);
+}
+
+async function unpackWoffAsync(bytes) {
+    const header = parseWoffHeader(bytes);
+    if (!header) return null;
+    const tables = [];
+    for (const entry of header.entries) {
+        const raw = bytes.subarray(entry.offset, entry.offset + entry.compLength);
+        if (entry.compLength === entry.origLength) tables.push(raw);
+        else {
+            const inflated = await inflateZlib(raw);
+            if (!inflated || inflated.length !== entry.origLength) return null;
+            tables.push(inflated);
+        }
+    }
+    return buildSfntFromTables(header, tables);
+}
+
+function extractBase64FontBytes(source) {
+    const urls = [...source.matchAll(/url\(\s*(['"]?)data:(?:application|font)\/[^,;\s]+(?:;[^,]*)?;base64,([A-Za-z\d+/=\s]+)\1\s*\)/gi)];
+    for (const match of urls) {
+        const encoded = match[2];
+        if (!encoded || encoded.length > MAX_FONT_BYTES * 1.4) continue;
+        try {
+            const binary = atob(encoded.replace(/\s/g, ''));
+            return Uint8Array.from(binary, character => character.charCodeAt(0));
+        } catch (_) {}
+    }
+    return null;
+}
+
+function parseTrueTypeState(source, bytes) {
+    if (!bytes || !validFont(bytes)) return null;
+    paths ||= require('./font-path.js');
+    fingerprints ||= require('./font-glyphs.js');
+    const font = paths.parse(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength))[0];
+    return font ? { source, font, characters: new Map() } : null;
+}
+
+async function prepareDocumentFonts(document) {
+    if (!document) return false;
+    const source = fontSource(document);
+    if (!source) return false;
+    const cached = documents.get(document);
+    if (cached?.source === source && cached.font) return true;
+    const raw = extractBase64FontBytes(source);
+    if (!raw) return false;
+    let bytes = raw;
+    if (raw.length >= 4 && new DataView(raw.buffer, raw.byteOffset, 4).getUint32(0) === 0x774f4646) {
+        bytes = await unpackWoffAsync(raw);
+    }
+    const state = parseTrueTypeState(source, bytes);
+    if (state) { documents.set(document, state); return true; }
+    return false;
 }
 
 function fontState(document) {
@@ -88,15 +216,14 @@ function fontState(document) {
     const state = { source, font: null, characters: new Map() };
     documents.set(document, state);
     try {
-        const encoded = source.match(/url\(\s*(['"]?)data:(?:application|font)\/[^,;\s]+(?:;[^,]*)?;base64,([A-Za-z\d+/=\s]+)\1\s*\)/i)?.[2];
-        if (!encoded || encoded.length > MAX_FONT_BYTES * 1.4) return null;
-        const binary = atob(encoded.replace(/\s/g, ''));
-        const bytes = Uint8Array.from(binary, character => character.charCodeAt(0));
-        if (!validFont(bytes)) return null;
-        paths ||= require('./font-path.js');
-        fingerprints ||= require('./font-glyphs.js');
-        state.font = paths.parse(bytes.buffer)[0];
-        return state.font ? state : null;
+        let bytes = extractBase64FontBytes(source);
+        if (!bytes) return null;
+        if (bytes.length >= 4 && new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0) === 0x774f4646) {
+            bytes = unpackUncompressedWoff(bytes);
+        }
+        const parsed = parseTrueTypeState(source, bytes);
+        if (parsed) { documents.set(document, parsed); return parsed; }
+        return null;
     } catch { return null; }
 }
 
@@ -118,8 +245,7 @@ function characterText(character, state) {
     return result;
 }
 
-// Decode the detached copy only. Original text, font classes and native click
-// handlers must stay intact. Traverse paired nodes before either tree is pruned.
+// Decode a detached copy when reading text/assets.
 function decodeFontCopy(original, copy, { ignoreSelector, ignoreNode } = {}) {
     let state, checked = false, unresolved = false;
     function visit(source, target, inherited) {
@@ -141,4 +267,39 @@ function decodeFontCopy(original, copy, { ignoreSelector, ignoreNode } = {}) {
     return unresolved;
 }
 
-module.exports = { decodeFontCopy };
+// 原地安全还原页面加密乱码为明文（仅修改 TextNode 内容，保留原生元素与点击事件）
+function decodeDocumentInPlace(document) {
+    if (!document?.querySelectorAll) return 0;
+    const encryptedRoots = Array.from(document.querySelectorAll('.font-cxsecret'));
+    if (!encryptedRoots.length) return 0;
+    const state = fontState(document);
+    if (!state) return 0;
+    const NodeFilterRef = document.defaultView?.NodeFilter || { SHOW_TEXT: 4 };
+    let decodedElements = 0;
+    for (const root of encryptedRoots) {
+        if (root.closest('#yixue-ui-root')) continue;
+        const updates = [];
+        let allResolved = true;
+        const walker = document.createTreeWalker(root, NodeFilterRef.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            const raw = node.textContent || '';
+            if (!raw.trim()) continue;
+            let changed = false;
+            const decoded = Array.from(raw, ch => {
+                const res = characterText(ch, state);
+                if (!res.resolved) allResolved = false;
+                if (res.text !== ch) changed = true;
+                return res.text;
+            }).join('');
+            if (changed) updates.push([node, decoded]);
+        }
+        if (allResolved) {
+            for (const [node, text] of updates) node.textContent = text;
+            root.classList.remove('font-cxsecret');
+            decodedElements++;
+        }
+    }
+    return decodedElements;
+}
+
+module.exports = { decodeFontCopy, decodeDocumentInPlace, prepareDocumentFonts };

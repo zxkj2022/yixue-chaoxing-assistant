@@ -10,8 +10,9 @@ const WRONG_SELECTOR = '.Py_answer .cuo,.mark_answer .cuo,.answer-result .wrong-
 const LABELS = /(正确答案|标准答案|参考答案|我的答案|你的答案|学生答案|答案解析|解析|本题得分|得分)\s*[:：]/g;
 
 function isVisible(element) {
-    if (!element || element.closest('script,style,noscript,input,textarea,select,button,[hidden],[aria-hidden="true"],#yixue-ui-root')) return false;
+    if (!element || element.closest('script,style,noscript,input,textarea,select,button,[hidden],#yixue-ui-root')) return false;
     for (let node = element; node?.nodeType === 1; node = node.parentElement) {
+        if (node.getAttribute('aria-hidden') === 'true' && !node.matches('ul.Zy_ulTop,.Zy_ulTop,.mark_letter')) return false;
         const style = node.ownerDocument.defaultView?.getComputedStyle(node);
         if (style && (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || style.opacity === '0')) return false;
     }

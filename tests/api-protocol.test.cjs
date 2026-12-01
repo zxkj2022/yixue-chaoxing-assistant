@@ -48,11 +48,14 @@ test('official authenticated requests declare the script and release version whi
     assert.deepEqual(JSON.parse(f.requests.at(-1).data), { ...query, use_ai: false });
 });
 
-test('custom API origins do not receive official-source attribution headers', async () => {
-    const f = fixture(); f.bank.setBase('https://custom.example'); f.bank.setToken(token);
+test('API base is fixed to official https://api.sanzwk.com and attaches official-source attribution headers', async () => {
+    const f = fixture();
+    assert.equal(f.bank.base(), 'https://api.sanzwk.com');
+    assert.equal(f.bank.setBase, undefined);
+    f.values.set('yixueQuestionBankBase', 'https://custom.example');
+    assert.equal(f.bank.base(), 'https://api.sanzwk.com');
     await f.bank.search(query);
-    assert.equal(f.requests[0].headers['X-Yisou-Client'], undefined);
-    assert.equal(f.requests[0].headers['X-Yisou-Client-Version'], undefined);
+    assert.equal(f.requests[0].headers['X-Yisou-Client'], 'yisou-script');
 });
 
 test('prefix-free credentials echoed in request diagnostics never enter logs or metadata', async () => {
@@ -62,15 +65,6 @@ test('prefix-free credentials echoed in request diagnostics never enter logs or 
     assert.equal(result.code, 1);
     assert.equal(JSON.stringify(result.metadata).includes(bareToken), false);
     assert.equal(result.metadata.idempotency_key, undefined);
-});
-for (const url of ['http://public.example', 'https://u:p@example.com', 'https://example.com/path', 'https://example.com/?token=secret', 'javascript:alert(1)']) test(`rejects unsafe API root ${url.split('?')[0]}`, () => {
-    const f = fixture(); assert.throws(() => f.bank.setBase(url)); assert.equal(f.bank.getToken(), token);
-});
-test('local development roots are supported and credentials are cleared on origin change', () => {
-    const f = fixture();
-    f.bank.setBase('http://127.0.0.1:8140'); assert.equal(f.bank.getToken(), '');
-    f.bank.setToken(token); assert.equal(f.bank.website(), 'http://127.0.0.1:8140');
-    f.values.set('yixueQuestionBankBase', 'bad url'); assert.equal(f.bank.base(), 'https://api.sanzwk.com');
 });
 test('same-account balance refresh is shared, throttled and free', async () => {
     const f = fixture([{ body: { code: 'OK', cost: 0, data: { ...balance, vip_level: 2, plan_name: 'SVIP' } } }]);
@@ -230,8 +224,10 @@ test('empty questions, malformed answers, oversize queues and disconnected accou
     assert.equal((await f.bank.search({ ...query, title: '' })).code, 0);
     assert.match((await f.bank.search(query)).msg, /缺少答案/);
     assert.equal((await f.bank.search(query)).reason, 'unknown-response');
-    f.values.set('yixuePendingSearches', Object.fromEntries(Array.from({ length: 100 }, (_, i) => [i, 'existing'])));
-    assert.equal((await f.bank.search({ ...query, title: 'another' })).fatal, true);
+    f.values.set('yixuePendingSearches', Object.fromEntries(Array.from({ length: 100 }, (_, i) => [i, { key: 'existing-' + i, at: i + 1 }])));
+    const overflow = await f.bank.search({ ...query, title: 'another' });
+    assert.notEqual(overflow.fatal, true);
+    assert.ok(Object.keys(f.values.get('yixuePendingSearches')).length <= 100);
     f.values.set('shenchanranToken', ''); assert.equal((await f.bank.search(query)).fatal, true);
 });
 test('health and answer contribution endpoints use the new API origin', async () => {
@@ -251,6 +247,21 @@ test('the API hostname migration reuses an unresolved request key from the old o
     assert.equal(f.requests[0].headers['Idempotency-Key'], 'previous-query-123456789');
     assert.equal(Object.keys(f.values.get('yixuePendingSearches')).length, 1);
 });
+test('capabilities accepts future AI model names and forced balance refresh clears 402/429 block', async () => {
+    const f = fixture([
+        { body: { code: 'OK', cost: 0, protocol_version: '1', data: { ai: { enabled: true, allowed: true, ready: true, effective_model: 'deepseek-v5-pro', price_points: 2, disabled_reason: 'none' } } } },
+        { status: 402, body: { detail: 'insufficient' } },
+        { body: { code: 'OK', cost: 0, data: { points: 50, member: false, member_until: 0, daily_limit: 0, daily_remaining: 0 } } },
+        { body: answer },
+    ]);
+    const cap = await f.bank.refreshCapabilities({ force: true });
+    assert.equal(cap.data.effective_model, 'deepseek-v5-pro');
+    const blocked = await f.bank.search(query);
+    assert.equal(blocked.fatal, true);
+    await f.bank.refreshBalance({ force: true });
+    const recovered = await f.bank.search(query);
+    assert.equal(recovered.code, 1);
+});
 
 for (const [options, delivered, expectedIndex] of [[['对', '错'], '对', 0], [['对', '错'], '错', 1], [['错误', '正确'], '正确', 1]]) {
     test('current question-bank judgment delivery matches the current option body: ' + options.join('/') + ' => ' + delivered, async () => {
@@ -259,7 +270,7 @@ for (const [options, delivered, expectedIndex] of [[['对', '错'], '对', 0], [
         const result = await f.bank.search(question);
         assert.equal(result.code, 1);
         assert.equal(result.data, delivered);
-        const matched = require('../src/questions/matcher').matchAnswer(question, result.data, { answerFormat: result.answerFormat });
+        const matched = require('../src/questions/matcher').matchAnswer(question, result.data, { answerFormat: result.answer_format });
         assert.deepEqual(matched.indices, [expectedIndex]);
         assert.equal(f.requests.length, 1);
         assert.deepEqual(JSON.parse(f.requests[0].data).options, options);

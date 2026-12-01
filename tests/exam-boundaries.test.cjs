@@ -1,4 +1,5 @@
 'use strict';
+const { launchBrowser, BUILT_SCRIPT } = require('./helpers/browser.cjs');
 const { before, after, test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -6,7 +7,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const { bundle } = require('../scripts/build.cjs');
 const script = bundle({ testing: true, compact: true });
 let browser;
-before(async () => { browser = await chromium.launch({ channel: 'chrome', headless: true }); });
+before(async () => { browser = await launchBrowser(chromium); });
 after(async () => { await browser?.close(); });
 
 function choiceQuestion(index, { root = 'noSplitBx', inputs = true, nested = false, readonly = false } = {}) {
@@ -168,10 +169,10 @@ test('the installed script parses and answers forty preview questions without su
             return { abort() { details.onabort?.(); } };
         };
     }, require('../package.json').version);
-    await page.addScriptTag({ content: fs.readFileSync('易学·超星学习通助手.user.js', 'utf8') });
+    await page.addScriptTag({ content: fs.readFileSync(BUILT_SCRIPT, 'utf8') });
     for (let i = 0; i < 45 && await page.evaluate(() => apiSearches.length) < 40; i++) await page.clock.runFor(2000);
     await page.clock.runFor(4000);
-    const result = await page.evaluate(() => ({ calls: apiSearches.length, counts: apiSearches.map(query => query.options.length), selected: document.querySelectorAll('#fanyaMarking input[type=radio]:checked').length, submits, summary: document.querySelector('.yixue-question-summary')?.textContent }));
+    const result = await page.evaluate(() => ({ calls: apiSearches.length, counts: apiSearches.map(query => query.options.length), selected: document.querySelectorAll('#fanyaMarking input[type=radio]:checked').length, submits, summary: (document.getElementById('yixue-ui-root')?.shadowRoot || document).querySelector('.yixue-question-summary')?.textContent }));
     assert.equal(result.calls, 40); assert.equal(result.selected, 40);
     assert.ok(result.counts.every(count => count === 4));
     assert.match(result.summary, /共 40.*已填 40.*命中 40/); assert.equal(result.submits, 0);

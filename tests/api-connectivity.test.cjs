@@ -61,9 +61,12 @@ test('a failed compatibility probe sends no account token to that host', async (
     assert.equal(f.requests.length, 2);
     assert.equal(f.requests[1].headers.Authorization, undefined);
 });
-test('custom origins never fall back to an official host', async () => {
-    const f = fixture(() => ({ status: 526 }), 'https://custom.example');
-    await f.bank.refreshBalance(); assert.equal(f.requests.length, 1);
+test('stored custom origins are ignored and requests stay locked to the official host', async () => {
+    const f = fixture(() => ({ status: 200, body: { code: 'OK', cost: 0, data } }), 'https://custom.example');
+    assert.equal(f.bank.base(), primary);
+    assert.equal(f.bank.getToken(), '');
+    await f.bank.refreshBalance();
+    assert.equal(f.requests.length, 0);
 });
 test('a query retains its billing idempotency key across the authorized compatibility switch', async () => {
     const f = fixture(details => {
@@ -116,14 +119,14 @@ test('a stopped search does not wait for a shared compatibility probe or send a 
     f.requests[1].onload({ status: 200, responseText: JSON.stringify({ status: 'ok' }), finalUrl: f.requests[1].url });
     await Promise.resolve(); assert.equal(f.requests.length, 2);
 });
-test('changing configured origin during a public probe prevents fallback and clears route state', async () => {
+test('changing token during a public probe ignores stale compatibility result', async () => {
     const f = fixture(details => details.url.startsWith(primary) ? { status: 526 } : null);
     const pending = f.bank.refreshBalance();
     for (let i = 0; i < 10 && f.requests.length < 2; i++) await Promise.resolve();
-    f.bank.setBase('https://custom.example');
+    f.bank.setToken('ys_' + 'b'.repeat(43));
     f.requests[1].onload({ status: 200, responseText: JSON.stringify({ status: 'ok' }), finalUrl: f.requests[1].url });
     await pending; assert.equal(f.requests.length, 2);
-    assert.equal(f.bank.routeState().activeOrigin, 'https://custom.example');
+    assert.equal(f.bank.base(), primary);
 });
 test('an unhealthy compatibility probe is throttled and redirects never receive credentials', async () => {
     const f = fixture(details => details.url.startsWith(primary) ? { status: 526 } : { finalUrl: 'https://untrusted.example/', body: { status: 'ok' } });

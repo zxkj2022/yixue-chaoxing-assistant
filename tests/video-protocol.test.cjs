@@ -53,13 +53,41 @@ test('video input, status and session failures clear the countdown', async () =>
     const f = fixture({ isPassed: false }); f.env.context.uid = ''; await assert.rejects(runVideo(f.task, f.env), /用户 ID/);
     f.env.context.uid = '404'; f.task.jobid = ''; await assert.rejects(runVideo(f.task, f.env), /不完整/);
 });
-test('a one-second segment still waits for a full platform heartbeat and its estimate ticks', async t => {
-    const f = fixture({ isPassed: false }); let now = 1000, tick, timers = 0;
+test('short final segment waits only for the remaining time and ticks countdown cleanly', async t => {
+    const f = fixture({ isPassed: false }, { duration: 15, rate: 1 }); let now = 1000, tick, timers = 0;
     t.mock.method(Date, 'now', () => now);
     t.mock.method(globalThis, 'setInterval', callback => { tick = callback; timers++; return timers; });
     t.mock.method(globalThis, 'clearInterval', () => { timers--; });
-    f.env.wait = async ms => { assert.equal(ms, 60000); now += 10000; tick(); assert.equal(f.remaining.at(-1), 50); };
+    f.env.wait = async ms => { assert.equal(ms, 15000); now += 5000; tick(); assert.equal(f.remaining.at(-1), 10); };
     await assert.rejects(runVideo(f.task, f.env), /平台未确认/); assert.equal(timers, 0);
+    assert.equal(new URL(f.reports[0]).searchParams.get('isdrag'), '0');
+    assert.equal(new URL(f.reports.at(-1)).searchParams.get('isdrag'), '4');
+});
+test('video resumes from playTime, supports forcePlayrate, audio Referer, and optional local daemon push', async () => {
+    const f = fixture({ isPassed: true }, { duration: 180, rate: 4 });
+    f.task.type = 'audio';
+    f.task.playTime = 60;
+    f.task.property = { objectid: 'object', doublespeed: 0, fastforward: 'true', module: 'insertaudio' };
+    const seenHeaders = [];
+    f.env.settings = { get: (key, fallback) => ({ beisu: 4, forcePlayrate: true, localDaemonEnabled: false })[key] ?? fallback };
+    f.env.requestJSON = async (url, _p, headers) => {
+        if (url.startsWith('/ananas/status')) { seenHeaders.push(headers); return { status: 'success', duration: 180, objectid: 'object', dtoken: 'private' }; }
+        f.reports.push(url); return { isPassed: true };
+    };
+    assert.equal(await runVideo(f.task, f.env), 'confirmed');
+    assert.match(seenHeaders[0].Referer, /\/ananas\/modules\/audio\/index\.html/);
+    assert.equal(new URL(f.reports[0]).searchParams.get('playingTime'), '60');
+    assert.ok(f.logs.some(item => /强制倍速/.test(item.message)));
+
+    // 本地后台守护推送（127.0.0.1:6503/add）
+    const pushed = [];
+    f.env.settings = { get: (key, fallback) => ({ beisu: 2, localDaemonEnabled: true, localDaemonUrl: 'http://127.0.0.1:6503/add' })[key] ?? fallback };
+    f.env.daemonRequest = async (url, payload) => { pushed.push({ url, payload }); return { status: '1' }; };
+    assert.equal(await runVideo(f.task, f.env), 'confirmed');
+    assert.equal(pushed.length, 1);
+    assert.equal(pushed[0].url, 'http://127.0.0.1:6503/add');
+    assert.equal(pushed[0].payload.jobId, 'job');
+    assert.ok(pushed[0].payload.list.length >= 2);
 });
 test('course engine waits three seconds after neutral skips for disabled or non-task content', async () => {
     const events = [], waits = [], origin = 'https://mooc1.chaoxing.com';

@@ -1,7 +1,19 @@
 'use strict';
 const { observeHostActions } = require('../platform/host-actions');
 const { isReviewPath } = require('../questions/collection-answer');
-const { abortError } = require('../core/primitives');
+const { abortError, unwrapWindow } = require('../core/primitives');
+
+function silenceDialogs(host) {
+    if (!host) return () => {};
+    const origAlert = host.alert, origConfirm = host.confirm;
+    let patchedAlert = false, patchedConfirm = false;
+    try { host.alert = () => {}; patchedAlert = true; } catch (_) {}
+    try { host.confirm = () => true; patchedConfirm = true; } catch (_) {}
+    return () => {
+        if (patchedAlert) { try { host.alert = origAlert; } catch (_) {} }
+        if (patchedConfirm) { try { host.confirm = origConfirm; } catch (_) {} }
+    };
+}
 
 function invokeHost(host, method, signal) {
     return new Promise((resolve, reject) => {
@@ -60,14 +72,18 @@ async function runWork(task, env) {
         if (result.total && result.matched > 0) {
             page.retain?.();
             env.log('章节测验已命中但没有确认写入，已保留测验页面，请核对题目日志：' + env.name, 'warning');
-        } else env.log('章节测验没有可填写的参考答案，已跳过：' + env.name, 'warning');
+        } else {
+            page.release?.();
+            env.log('章节测验没有可填写的参考答案，已跳过：' + env.name, 'warning');
+        }
         return 'skipped';
     }
-    const host = page.window;
+    const host = unwrapWindow(page.window);
     const threshold = Number(env.settings.get('vgqtlv', 80));
     const canSubmit = env.settings.get('autoSubmit', false) && Number.isFinite(threshold) && result.accuracy >= threshold && typeof host?.toadd === 'function' && typeof host?.submitAction === 'function';
     let requestCompleted = false;
     if (canSubmit || typeof host?.noSubmit === 'function') {
+        const restoreDialogs = silenceDialogs(host);
         const observation = observeHostActions(host, { signal: env.signal });
         try {
             if (canSubmit) {
@@ -87,7 +103,10 @@ async function runWork(task, env) {
                     return 'confirmed';
                 }
             }
-        } finally { observation.dispose(); }
+        } finally {
+            observation.dispose();
+            restoreDialogs();
+        }
     }
     if (await env.verifyCompletion?.()) {
         if (!requestCompleted) page.release?.();

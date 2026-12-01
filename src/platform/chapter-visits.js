@@ -1,5 +1,14 @@
 'use strict';
 
+function isVisitEnabled(raw, context, currentTime = Date.now()) {
+    if (raw === true) return true;
+    if (!raw || typeof raw !== 'object' || raw.active !== true) return false;
+    if (Number.isFinite(raw.expiresAt) && currentTime > raw.expiresAt) return false;
+    if (raw.courseId && context?.courseId && String(raw.courseId) !== String(context.courseId)) return false;
+    if (raw.classId && context?.classId && String(raw.classId) !== String(context.classId)) return false;
+    return true;
+}
+
 function createChapterVisits({ document, window, store, context, onLog, signal, intervalMs = 10000 } = {}) {
     const key = 'yixueChapterVisits:' + [context?.uid, context?.courseId, context?.classId].map(value => encodeURIComponent(String(value || ''))).join(':');
     const interval = Math.max(1000, Math.min(60000, Number(intervalMs) || 10000));
@@ -9,6 +18,7 @@ function createChapterVisits({ document, window, store, context, onLog, signal, 
     let seen = new Set();
     const read = (name, fallback) => { try { return store.read(name, fallback); } catch (_) { return fallback; } };
     const write = (name, value) => { try { store.write(name, value); } catch (_) {} };
+    const visitAllowed = () => isVisitEnabled(read('doxxcs', false), context, now());
 
     function hrefKey(raw) {
         try {
@@ -53,7 +63,7 @@ function createChapterVisits({ document, window, store, context, onLog, signal, 
     function tick() {
         timer = null;
         if (!active) return;
-        if (signal?.aborted || read('doxxcs', false) !== true) { stop(); return; }
+        if (signal?.aborted || !visitAllowed()) { stop(); return; }
         if (now() >= deadline || steps >= 300 || seen.size >= 300) { log('章节访问辅助已达到本次运行上限，已停止。'); stop(); return; }
         if (paused) { schedule(); return; }
         const available = candidates();
@@ -72,7 +82,7 @@ function createChapterVisits({ document, window, store, context, onLog, signal, 
     }
     function start() {
         if (active) return true;
-        if (!document || !window || signal?.aborted || read('doxxcs', false) !== true) return false;
+        if (!document || !window || signal?.aborted || !visitAllowed()) return false;
         if (window.performance?.getEntriesByType?.('navigation')?.[0]?.type === 'reload') {
             write('doxxcs', false); log('页面已刷新，章节访问辅助已停止。'); return false;
         }
@@ -89,4 +99,4 @@ function createChapterVisits({ document, window, store, context, onLog, signal, 
     return { start, stop, pause(value = true) { paused = value !== false; } };
 }
 
-module.exports = { createChapterVisits };
+module.exports = { createChapterVisits, isVisitEnabled };

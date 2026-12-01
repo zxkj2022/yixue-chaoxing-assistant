@@ -44,8 +44,9 @@ function createAccountView({ document, bank, settings, prefix, onConnect, onSave
     const state = dashboard ? null : element(document, 'span', { className: 'yixue-connection-status', 'data-connected': 'false', text: '本地模式' });
     const balanceInput = element(document, 'input', { id: `${prefix}-balance`, type: 'text', readOnly: true, 'aria-label': '账户额度概况' });
     const balanceDetails = dashboard ? null : element(document, 'div', { 'data-yixue-balance': '', 'aria-label': '题库账户额度', 'aria-live': 'polite' });
-    const aiDetails = dashboard ? null : element(document, 'p', { className: 'yx-capabilities', 'data-yixue-capabilities': '', 'aria-live': 'polite' });
-    const refreshAccount = options => Promise.all([bank.refreshBalance(options), dashboard ? undefined : bank.refreshCapabilities?.(options)]);
+    const aiDetails = element(document, 'p', { className: 'yx-capabilities', 'data-yixue-capabilities': '', 'aria-live': 'polite' });
+    const usageDetails = element(document, 'p', { className: 'yx-capabilities', 'data-yixue-usage': '', 'aria-live': 'polite' });
+    const refreshAccount = options => Promise.all([bank.refreshBalance(options), bank.refreshCapabilities?.(options)]);
     const refresh = button(document, '刷新额度', async () => {
         refresh.disabled = true;
         try { await refreshAccount({ force: true }); } catch (_) { error.textContent = '额度暂时无法刷新，请稍后重试。'; }
@@ -56,7 +57,7 @@ function createAccountView({ document, bank, settings, prefix, onConnect, onSave
         element(document, 'div', { className: 'yx-account-label' }, [element(document, 'span', { text: '题库账户' }), dashboard ? connect : state]),
         membership.element,
         element(document, 'div', { className: 'yx-balance-line' }, [balanceInput, refresh]),
-        balanceDetails, aiDetails,
+        balanceDetails, aiDetails, usageDetails,
     ]);
     section.append(tokenField, balanceField);
     function render() {
@@ -77,9 +78,11 @@ function createAccountView({ document, bank, settings, prefix, onConnect, onSave
             state.textContent = connection.label;
             state.title = connection.detail;
             balanceDetails.textContent = token ? bank.balanceLabel() : '本地 Token 已保存在此浏览器。连接题库后可查看账户额度。';
-            aiDetails.textContent = token ? bank.capabilitiesLabel?.() || '' : '';
-            aiDetails.hidden = !aiDetails.textContent;
         }
+        aiDetails.textContent = token ? bank.capabilitiesLabel?.() || '' : '';
+        aiDetails.hidden = !aiDetails.textContent;
+        usageDetails.textContent = token ? bank.usageLabel?.() || '' : '';
+        usageDetails.hidden = !usageDetails.textContent;
         refresh.disabled = !token || current.loading;
     }
     render();

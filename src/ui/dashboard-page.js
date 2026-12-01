@@ -7,6 +7,12 @@ function prepareDashboardPage({ document, window }) {
     const originalStyles = [html, body].map(node => resetProperties.map(key => [key, node.style.getPropertyValue(key), node.style.getPropertyPriority(key)]));
     [html, body].forEach(node => resetProperties.forEach(key => node.style.removeProperty(key)));
     html.setAttribute('data-yixue-dashboard-page', '');
+    // 清理虚拟控制台路径在 404 网关下残留的宿主样式表与自动跳转 meta 标签
+    const removedHead = [];
+    for (const node of Array.from(document.head?.querySelectorAll('link[rel="stylesheet"],meta[http-equiv="refresh" i],style:not([data-yixue-ui-style]):not([data-yixue-dashboard-page-style])') || [])) {
+        removedHead.push(node);
+        node.remove();
+    }
     const style = document.createElement('style');
     style.dataset.yixueDashboardPageStyle = '';
     style.textContent = `

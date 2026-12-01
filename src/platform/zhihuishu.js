@@ -1,17 +1,32 @@
 'use strict';
+const { unwrapWindow } = require('../core/primitives');
 
 function classifyZhihuishu(href) {
     let url;
     try { url = new URL(href); } catch { return null; }
     if (!/^https?:$/.test(url.protocol)) return null;
     const host = url.hostname.toLowerCase(), path = url.pathname + url.hash;
-    if (host === 'hike-teaching-center.polymas.com') return /\/tools-hike\/studentStudyResource|\/aidedteaching\/sourceLearning/.test(path) ? 'study' : null;
+    if (host === 'polymas.com' || host.endsWith('.polymas.com')) {
+        if (/\/resource\/online\/preview(?:[/?#]|$)/i.test(path)) return 'polymas-preview';
+        if (/\/stu\/answer-training|\/practiceQuestions/i.test(path)) return 'work';
+        if (/\/tools-hike\/studentStudyResource|\/aidedteaching\/sourceLearning|\/study|\/learn/i.test(path)) return 'study';
+        return null;
+    }
     if (host !== 'zhihuishu.com' && !host.endsWith('.zhihuishu.com')) return null;
-    if (/\/(?:ReviewExam|studentReviewTestOrExam|exam)(?:[/?#]|$)|\/atHomeworkExam\/stu\/(?:homeworkQ\/exerciseList|examQ\/examexercise)/i.test(path)) return 'questions';
+    // 明确区分智慧树作业与正式考试路由
+    if (/\/atHomeworkExam\/stu\/homeworkQ\/exerciseList|\/homework\/|\/point\//i.test(path)) return 'work';
+    if (/\/(?:ReviewExam|studentReviewTestOrExam|stuExamWeb\.html|examloop|exam)(?:[/?#]|$)|\/atHomeworkExam\/stu\/examQ\/examexercise/i.test(path)
+        || ['smartcourseexam.zhihuishu.com', 'studentexamcomh5.zhihuishu.com'].includes(host)) return 'exam';
     if (host === 'onlineweb.zhihuishu.com' && /\/onlinestuh5(?:[/?#]|$)/.test(path)) return 'entry';
-    if (host === 'studyvideoh5.zhihuishu.com' || host === 'studyplush5.zhihuishu.com') return 'study';
-    if (/\/(?:learnPage|singleCourse|aidedteaching\/sourceLearning|tools-hike\/studentStudyResource)(?:[/?#]|$)/.test(path)) return 'study';
-    if (['studywisdomh5.zhihuishu.com', 'wisdom-mooc.zhihuishu.com'].includes(host) && /\/study\/index(?:[/?#]|$)/.test(path)) return 'study';
+    if ([
+        'studyvideoh5.zhihuishu.com',
+        'studyplush5.zhihuishu.com',
+        'fusioncourseh5.zhihuishu.com',
+        'ai-smart-course-student-pro.zhihuishu.com',
+        'smartcoursestudent.zhihuishu.com',
+    ].includes(host)) return 'study';
+    if (/\/(?:learnPage|singleCourse|aidedteaching\/sourceLearning|tools-hike\/studentStudyResource|study\/mastery)(?:[/?#]|$)/i.test(path)) return 'study';
+    if (['studywisdomh5.zhihuishu.com', 'wisdom-mooc.zhihuishu.com'].includes(host) && /\/study\/(?:index|mastery)(?:[/?#]|$)/i.test(path)) return 'study';
     return null;
 }
 
@@ -21,19 +36,68 @@ const profiles = [
     { name: '新共享课', list: '.child-main', current: '.current', done: '.finish-icon', parentDone: true, filter: item => Boolean(item.parentElement?.querySelector('.child-time')) },
     { name: '校内课', list: '.file-item', current: '.active', done: '.icon-finish', title: '.file-name' },
     { name: '智慧课', list: '.chapter-content .chapter-item', current: '.current', done: '.finish-icon', children: '.chapter-content-second' },
+    { name: '融合课', list: '.course-chapter-item,.fusion-lesson-item,.catalog-item', current: '.active,.current,.is-active', done: '.finish-icon,.finished-icon,.icon-finish', title: '.lesson-name,.title,.name' },
     { name: 'AI智慧课', list: '[class*="card-container"]', current: '.active', done: '.finished-icon', title: '.common-text,.video-title', activate: '.common-text,.video-title,.basic-info-video-card-container', filter: item => Boolean(item.querySelector('.icon-box.video,.icon-box.audio,[class*="icon-box"][class*="video"],[class*="icon-box"][class*="audio"]')) },
     { name: '新形态课程', list: '.resources-list .resources-item', current: '.active,.current,.selected', done: '.finished-icon,.finish-icon', title: '.resource-title,.name', filter: item => Boolean(item.querySelector('.icon-box.video,.icon-box.audio,.file-type-video,.file-type-audio,[class*="file-type"][class*="video"],[class*="icon-box"][class*="video"]')) },
 ];
 
-function createZhihuishuStudy({ document, window = document.defaultView, settings = { get: (_key, fallback) => fallback }, signal, emit = () => {}, pollMs = 1000 } = {}) {
+function setMediaPlaybackRate(media, rate) {
+    try {
+        const view = media?.ownerDocument?.defaultView;
+        const setter = view?.HTMLMediaElement?.prototype && Object.getOwnPropertyDescriptor(view.HTMLMediaElement.prototype, 'playbackRate')?.set;
+        if (typeof setter === 'function') setter.call(media, rate);
+        else media.playbackRate = rate;
+        return true;
+    } catch (_) {
+        return false;
+    }
+}
+
+// Polymas 预览 iframe 端桥接：接收主页面控制命令播放静音视频并在播完后回传
+function setupPolymasPreviewBridge({ document, window } = {}) {
+    if (!document || !window || window === window.top) return () => {};
+    let current = null;
+    const onEnded = () => {
+        try { window.top.postMessage({ channel: 'yixue-polymas-v1', type: 'ended' }, '*'); } catch (_) {}
+    };
+    const bind = () => {
+        const media = document.querySelector('video,audio');
+        if (!media || media === current) return media;
+        current?.removeEventListener('ended', onEnded);
+        current = media;
+        current.addEventListener('ended', onEnded);
+        return current;
+    };
+    const onMessage = event => {
+        const data = event?.data;
+        if (!data || data.channel !== 'yixue-polymas-v1') return;
+        const media = bind();
+        if (!media) return;
+        if (data.type === 'play') {
+            media.muted = true;
+            if (Number.isFinite(data.rate) && data.rate > 0) setMediaPlaybackRate(media, Math.min(data.rate, 1.5));
+            Promise.resolve(media.play()).catch(() => {});
+        } else if (data.type === 'pause') {
+            media.pause();
+        }
+    };
+    window.addEventListener('message', onMessage);
+    return () => {
+        window.removeEventListener('message', onMessage);
+        current?.removeEventListener('ended', onEnded);
+    };
+}
+
+function createZhihuishuStudy({ document, window = document.defaultView, settings = { get: (_key, fallback) => fallback }, store, solveExercise, signal, emit = () => {}, pollMs = 1000 } = {}) {
     if (!document || !window) throw new Error('缺少智慧树页面');
-    let running = false, paused = false, status = 'idle', blocked = '', profile, current, media, source = '', pending, timer, observer, scheduled, playing = false, requestedRate;
-    let lastSnapshot = '', lastNotice = '', generation = 0;
+    let running = false, userPaused = false, status = 'idle', blocked = '', profile, current, media, source = '', pending, timer, observer, scheduled, playing = false, requestedRate;
+    let lastSnapshot = '', lastNotice = '', generation = 0, solvingPopup = false, resumeTimer = null;
     let removeMediaListeners = () => {};
     const endedItems = new WeakSet();
+    const replayCounts = new WeakMap();
     const log = (message, tone = 'info') => emit({ type: 'log', message, tone });
     const title = item => String(item?.querySelector(profile?.title || '.catalogue_title,.name')?.textContent || item?.textContent || '当前媒体').replace(/\s+/g, ' ').trim();
-    const snapshot = () => ({ status, running, paused, blocked, title: title(current), profile: profile?.name || '', rate: Number(media?.playbackRate) || 1 });
+    const snapshot = () => ({ status, running, paused: userPaused, blocked, title: title(current), profile: profile?.name || '', rate: Number(media?.playbackRate) || 1 });
     const publish = () => { const value = snapshot(), encoded = JSON.stringify(value); if (encoded !== lastSnapshot) { lastSnapshot = encoded; emit({ type: 'state', ...value }); } };
     const notice = (key, message) => { if (lastNotice !== key) { lastNotice = key; log(message, 'warning'); } };
     const visible = (node, mediaElement = false) => {
@@ -45,11 +109,107 @@ function createZhihuishuStudy({ document, window = document.defaultView, setting
         }
         return mediaElement || node.getClientRects().length > 0;
     };
-    const blocker = () => {
-        if ([...document.querySelectorAll('.yidun_popup,.yidun_modal,.geetest_panel,.geetest_holder')].some(node => visible(node))) return 'captcha';
-        if ([...document.querySelectorAll('#playTopic-dialog,.ai-test-question-wrapper,.ai-class-exercise-dialog')].some(node => visible(node))) return 'exercise';
-        if ([...document.querySelectorAll('.el-dialog,.el-overlay-dialog,[role="dialog"]')].some(node => !node.closest('[data-yixue-course-ui]') && visible(node))) return 'dialog';
-        return '';
+    // 仅真验证码阻塞停机；随堂弹题与提示遮罩由脚本自动处理
+    const captchaVisible = () => [...document.querySelectorAll('.yidun_popup,.yidun_modal,.geetest_panel,.geetest_holder')].some(node => visible(node));
+    const exerciseDialog = () => [...document.querySelectorAll('#playTopic-dialog,.ai-test-question-wrapper,.ai-class-exercise-dialog')].find(node => visible(node)) || null;
+    const dismissNoiseOverlays = () => {
+        const selectors = [
+            '.dialog-read .el-dialog__headerbtn',
+            '.dialog-read .iconguanbi',
+            '.masterylevel-body .close',
+            '.el-dialog__wrapper .know-btn',
+            '.dialog-warn .btn-confirm',
+        ];
+        for (const sel of selectors) {
+            const btn = document.querySelector(sel);
+            if (btn && visible(btn)) { try { btn.click(); } catch (_) {} }
+        }
+        // 自动关闭“温馨提示”类非验证码弹窗
+        for (const dialog of document.querySelectorAll('.el-dialog,.el-message-box')) {
+            if (dialog.closest('#yixue-ui-root,[data-yixue-course-ui]') || !visible(dialog)) continue;
+            if (dialog.matches('#playTopic-dialog,.ai-test-question-wrapper,.ai-class-exercise-dialog') || dialog.querySelector('#playTopic-dialog,.yidun_popup,.geetest_panel')) continue;
+            const heading = String(dialog.querySelector('.el-dialog__title,.el-message-box__title')?.textContent || '');
+            if (/温馨提示|学习提示|通知|公告|防作弊提示/.test(heading)) {
+                const close = dialog.querySelector('.el-dialog__headerbtn,.el-button--primary,.el-message-box__btns button');
+                if (close) { try { close.click(); } catch (_) {} }
+            }
+        }
+    };
+    const expandCollapsedChapters = () => {
+        const headers = document.querySelectorAll('.section-item-collapse-info:not(.expanded),.el-collapse-item__header:not(.is-active),.chapter-fold:not(.open)');
+        for (const header of headers) {
+            if (header.dataset.yixueExpanded === '1' || !visible(header)) continue;
+            header.dataset.yixueExpanded = '1';
+            try { header.click(); } catch (_) {}
+        }
+    };
+    const handlePptAndBook = () => {
+        const nextPpt = document.querySelector('.ppt-preview-container .next-page-btn:not(.disabled),.ppt-next-btn:not(.disabled)');
+        if (nextPpt && visible(nextPpt)) {
+            try { nextPpt.click(); } catch (_) {}
+            return true;
+        }
+        const book = document.querySelector('.book-mark .book-container');
+        if (book && visible(book) && book.scrollHeight > book.clientHeight && book.scrollTop + book.clientHeight < book.scrollHeight - 4) {
+            book.scrollTop = Math.min(book.scrollHeight, book.scrollTop + Math.max(240, book.clientHeight * 0.8));
+            return true;
+        }
+        return false;
+    };
+    const solvePopupExercise = async dialog => {
+        if (solvingPopup || !dialog) return;
+        solvingPopup = true;
+        try {
+            if (dialog.id === 'playTopic-dialog' || dialog.closest('#playTopic-dialog')) {
+                const root = document.getElementById('playTopic-dialog') || dialog;
+                const vm = unwrapWindow(root)?.__vue__ || unwrapWindow(root.parentElement)?.__vue__;
+                const question = vm?.topicInfo?.lessonTestQuestionUseInterfaceDtos?.[0];
+                const options = question?.testQuestion?.questionOptions;
+                const answers = question?.answerUs;
+                if (vm && Array.isArray(options) && answers && typeof vm.topicClickQot === 'function') {
+                    log('检测到共享课视频弹题，已读取内置标准答案并自动作答。');
+                    for (const opt of options) {
+                        if (String(answers).includes(String(opt.sortUs))) vm.topicClickQot(opt);
+                    }
+                    await new Promise(resolve => window.setTimeout(resolve, 600));
+                    if ('testDialog' in vm) vm.testDialog = false;
+                    root.querySelector('.close-btn,.el-dialog__headerbtn,.btn')?.click();
+                    log('视频弹题已自动提交关闭，继续播放。', 'success');
+                    return;
+                }
+                // DOM 分页兜底：调用查题器或勾选后关闭
+                const pages = Array.from(root.querySelectorAll('.el-pager .number'));
+                const rounds = pages.length ? pages : [null];
+                for (const pageBtn of rounds) {
+                    if (pageBtn && !pageBtn.classList.contains('active')) {
+                        pageBtn.click();
+                        await new Promise(resolve => window.setTimeout(resolve, 350));
+                    }
+                    if (typeof solveExercise === 'function') {
+                        try { await solveExercise(root); } catch (_) {}
+                    }
+                    const selected = root.querySelector('.topic-item.active,.is-checked,input:checked');
+                    if (!selected) root.querySelector('.topic-item,.radio ul > li')?.click();
+                    await new Promise(resolve => window.setTimeout(resolve, 400));
+                }
+                root.querySelector('.close-btn,.el-dialog__headerbtn,.btn')?.click();
+                log('视频弹题已处理关闭，恢复播放。');
+                return;
+            }
+            // 新共享课 / 智慧课弹窗练习
+            log('检测到随堂练习弹窗，正在自动查题作答…');
+            if (typeof solveExercise === 'function') {
+                try { await solveExercise(dialog); } catch (_) {}
+            }
+            await new Promise(resolve => window.setTimeout(resolve, 500));
+            dialog.querySelector('.submit-btn .submits,.submit-btn button,.btn-submit,.el-button--primary')?.click();
+            await new Promise(resolve => window.setTimeout(resolve, 400));
+            dialog.querySelector('.close-btn,.el-dialog__headerbtn')?.click();
+            log('随堂练习弹窗已提交关闭。');
+        } finally {
+            solvingPopup = false;
+            schedule();
+        }
     };
     const directory = () => {
         for (const candidate of profiles) {
@@ -62,9 +222,14 @@ function createZhihuishuStudy({ document, window = document.defaultView, setting
     const readableDocuments = () => {
         const docs = [document];
         for (const frame of document.querySelectorAll('iframe')) {
-            try { if (frame.contentDocument) docs.push(frame.contentDocument); } catch { /* A cross-origin player is controlled by its own document. */ }
+            try { if (frame.contentDocument) docs.push(frame.contentDocument); } catch { /* Cross-origin iframe controlled via postMessage. */ }
         }
         return docs;
+    };
+    const postToPreviewFrames = message => {
+        for (const frame of document.querySelectorAll('iframe[src*="polymas.com"],iframe[src*="/resource/online/preview"]')) {
+            try { frame.contentWindow?.postMessage({ channel: 'yixue-polymas-v1', ...message }, '*'); } catch (_) {}
+        }
     };
     const findMedia = () => {
         for (const doc of readableDocuments()) {
@@ -75,26 +240,35 @@ function createZhihuishuStudy({ document, window = document.defaultView, setting
         return null;
     };
     const mediaSource = node => node?.currentSrc || node?.src || node?.querySelector('source')?.src || '';
-    const pauseMedia = () => { playing = false; if (media && !media.paused) media.pause(); };
+    const pauseMedia = () => {
+        playing = false;
+        window.clearTimeout(resumeTimer); resumeTimer = null;
+        if (media && !media.paused) media.pause();
+        postToPreviewFrames({ type: 'pause' });
+    };
     const unbind = () => { removeMediaListeners(); removeMediaListeners = () => {}; playing = false; media = null; source = ''; };
     const applyRate = () => {
         if (!media) return;
         const requested = Number(settings.get('beisu', 1));
         requestedRate = requested;
-        const capped = Number.isFinite(requested) && requested > 0 ? Math.min(requested, 1.5) : 1;
+        const force = settings.get('forcePlayrate', false) === true;
+        const maxAllowed = force ? 16 : 1.5;
+        const capped = Number.isFinite(requested) && requested > 0 ? Math.min(requested, maxAllowed) : 1;
         const choices = [...document.querySelectorAll('[data-rate],[data-playback-rate],.speedList li,.speed-list li,.vjs-menu-item')].map(node => {
             const value = node.getAttribute('data-rate') || node.getAttribute('data-playback-rate');
             const text = String(node.textContent || '').trim();
             return Number(value || text.match(/^(\d+(?:\.\d+)?)\s*(?:x|倍)$/i)?.[1]);
         }).filter(value => Number.isFinite(value) && value > 0 && value <= capped);
-        const rate = choices.length ? Math.max(...choices) : capped;
-        try { media.playbackRate = rate; } catch { notice('rate', '平台未接受所选倍速，已保留播放器设置。'); }
-        if (requested > 1.5) notice('rate-cap', '智慧树播放倍速最高按 1.5 倍设置；平台可以进一步限制。');
+        const rate = force ? capped : (choices.length ? Math.max(...choices) : capped);
+        if (!setMediaPlaybackRate(media, rate)) notice('rate', '平台未接受所选倍速，已保留播放器设置。');
+        if (!force && requested > 1.5) notice('rate-cap', '智慧树播放倍速默认按最高 1.5 倍设置；可在高级设置开启强制倍速。');
     };
     const play = () => {
-        if (!running || paused || blocked || !media || media.ended || playing) return;
+        if (!running || userPaused || blocked || !media || media.ended || playing) return;
         const token = generation, target = media;
         playing = true;
+        // 默认静音起播，彻底规避浏览器自动播放策略拦截
+        try { target.muted = true; } catch (_) {}
         try {
             Promise.resolve(target.play()).catch(() => {
                 if (!running || token !== generation || media !== target) return;
@@ -103,17 +277,38 @@ function createZhihuishuStudy({ document, window = document.defaultView, setting
             });
         } catch { playing = false; blocked = 'autoplay'; status = 'blocked'; notice('autoplay', '播放器未能开始播放，请手动播放后继续。'); publish(); }
     };
+    const checkMasteryTask = () => {
+        if (settings.get('autoMastery', false) !== true || !store) return false;
+        const cards = [...document.querySelectorAll('[class*="mastery"],[class*="knowledge-point"],.point-card')];
+        for (const card of cards) {
+            const match = String(card.textContent || '').match(/(\d+(?:\.\d+)?)\s*%/);
+            if (!match || Number(match[1]) >= 80) continue;
+            const pointId = card.dataset?.id || card.textContent.trim().slice(0, 40);
+            const task = store.read('zhsMasteryTask', { attempts: {} }) || { attempts: {} };
+            const count = Number(task.attempts?.[pointId] || 0);
+            if (count >= 3) continue;
+            task.returnUrl = window.location.href;
+            task.attempts = { ...(task.attempts || {}), [pointId]: count + 1 };
+            store.write('zhsMasteryTask', task);
+            log(`发现掌握度低于 80%（${match[1]}%）的知识点，准备自动进入练习（第 ${count + 1}/3 次）…`);
+            const link = card.querySelector('a,button') || card;
+            link.click();
+            return true;
+        }
+        return false;
+    };
     const advance = (manual = false) => {
-        if (!running || signal?.aborted || (!manual && paused)) return false;
-        const reason = blocker();
-        if (reason || blocked && blocked !== 'autoplay') return false;
+        if (!running || signal?.aborted || (!manual && userPaused)) return false;
+        if (captchaVisible() || (blocked && blocked !== 'autoplay')) return false;
         if (pending) return false;
+        expandCollapsedChapters();
         const data = directory(); profile = data.profile;
         const active = data.items.find(item => item.matches(profile.current)) || current;
         const index = data.items.indexOf(active);
         const ordered = [...data.items.slice(index + 1), ...data.items.slice(0, Math.max(index, 0))];
         const next = ordered.find(item => item !== active && !complete(item) && !endedItems.has(item));
         if (!next) {
+            if (!manual && checkMasteryTask()) return true;
             if (manual) { log('未发现下一未完成媒体，请继续当前媒体并核对平台目录。', 'warning'); return false; }
             status = data.items.length ? 'finished' : 'ended'; running = false;
             log(data.items.length ? '目录中的可播放媒体已遍历，请核对学习平台的实际完成进度。' : '当前媒体已播放结束；未识别到下一目录，请在平台核对。', 'info');
@@ -130,14 +325,35 @@ function createZhihuishuStudy({ document, window = document.defaultView, setting
         unbind(); media = next; source = mediaSource(next); generation++;
         const target = next;
         const ended = () => {
-            if (media !== target || !running || paused || blocked || blocker()) return;
+            if (media !== target || !running || userPaused || blocked || captchaVisible()) return;
+            // 未点亮完成图标时最多自动重播 2 轮（replayUntilDone）
+            if (current && !complete(current)) {
+                const tries = replayCounts.get(current) || 0;
+                if (tries < 2) {
+                    replayCounts.set(current, tries + 1);
+                    log(`播放结束但完成图标尚未点亮，自动重播复核（第 ${tries + 1}/2 轮）：${title(current)}`, 'warning');
+                    try { target.currentTime = 0; } catch (_) {}
+                    playing = false;
+                    play();
+                    return;
+                }
+            }
             if (current) endedItems.add(current);
-            log('当前媒体已播放结束，平台完成状态仍需核对。');
+            log('当前媒体已播放结束，切换下一资源。');
             advance();
         };
-        const mediaPaused = () => { playing = false; if (!running || paused || blocked || pending || target.ended || blocker()) return; paused = true; status = 'paused'; publish(); };
+        const mediaPaused = () => {
+            playing = false;
+            if (!running || userPaused || blocked || pending || target.ended || captchaVisible()) return;
+            // 平台因切后台/失焦触发暂停时自动拉起恢复，不锁死脚本状态
+            window.clearTimeout(resumeTimer);
+            resumeTimer = window.setTimeout(() => {
+                resumeTimer = null;
+                if (running && !userPaused && !blocked && media === target && target.paused && !target.ended && !captchaVisible()) play();
+            }, 400);
+        };
         const mediaPlaying = () => {
-            if (!running || paused || blocker()) { pauseMedia(); return; }
+            if (!running || userPaused || captchaVisible()) { pauseMedia(); return; }
             if (blocked === 'autoplay') blocked = '';
             playing = true; status = 'playing'; publish();
         };
@@ -145,30 +361,53 @@ function createZhihuishuStudy({ document, window = document.defaultView, setting
         removeMediaListeners = () => { target.removeEventListener('ended', ended); target.removeEventListener('pause', mediaPaused); target.removeEventListener('playing', mediaPlaying); };
         applyRate(); play();
     };
+    const onPolymasMessage = event => {
+        if (event?.data?.channel === 'yixue-polymas-v1' && event.data.type === 'ended' && running && !userPaused) {
+            if (current) endedItems.add(current);
+            advance();
+        }
+    };
     const refresh = () => {
         if (!running || signal?.aborted) return;
+        dismissNoiseOverlays();
+        expandCollapsedChapters();
         const data = directory(); profile = data.profile;
         const active = data.items.find(item => item.matches(profile.current));
         const changed = active && active !== current;
         if (active) current = active;
-        const reason = blocker();
-        if (reason) {
-            blocked = reason; status = 'blocked'; pauseMedia();
-            notice(reason, reason === 'captcha' ? '检测到验证码，请手动完成验证后继续。' : reason === 'exercise' ? '检测到随堂练习，请核对并处理题目后继续播放。' : '检测到平台弹窗，请手动处理后继续播放。'); publish(); return;
+        if (captchaVisible()) {
+            blocked = 'captcha'; status = 'blocked'; pauseMedia();
+            notice('captcha', '检测到平台人机验证码，请手动完成验证后继续。'); publish(); return;
         }
-        if (blocked && blocked !== 'autoplay') { blocked = ''; status = paused ? 'paused' : 'waiting'; lastNotice = ''; }
+        const popup = exerciseDialog();
+        if (popup) {
+            if (!solvingPopup) void solvePopupExercise(popup);
+            return;
+        }
+        if (blocked && blocked !== 'autoplay') { blocked = ''; status = userPaused ? 'paused' : 'waiting'; lastNotice = ''; }
         const next = findMedia();
         if (pending) {
             const sourceChanged = next && (next !== pending.previous || mediaSource(next) !== pending.source);
             if (sourceChanged && (!active || active === pending.target)) pending = null;
             else {
-                if (Date.now() - pending.started > 15000) { pending = null; paused = true; status = 'paused'; notice('switch-timeout', '下一媒体加载超时，请手动打开目录后点击继续。'); }
+                if (Date.now() - pending.started > 15000) {
+                    pending = null;
+                    if (!handlePptAndBook()) {
+                        userPaused = true; status = 'paused';
+                        emit({ type: 'pauseSync', paused: true });
+                        notice('switch-timeout', '下一媒体加载超时，请手动打开目录后点击继续。');
+                    }
+                }
                 publish(); return;
             }
         }
-        if (paused) { status = 'paused'; pauseMedia(); publish(); return; }
+        if (userPaused) { status = 'paused'; pauseMedia(); publish(); return; }
         if (active && complete(active)) { advance(); return; }
-        if (!next) { status = 'waiting'; notice('waiting', '等待平台播放器与媒体加载；请先打开具体课程资源。'); publish(); return; }
+        if (!next) {
+            if (handlePptAndBook()) { status = 'playing'; publish(); return; }
+            postToPreviewFrames({ type: 'play', rate: Number(settings.get('beisu', 1)) || 1 });
+            status = 'waiting'; notice('waiting', '等待平台播放器与媒体加载；请先打开具体课程资源。'); publish(); return;
+        }
         if (next.ended) { if (current) endedItems.add(current); advance(); return; }
         if (next !== media || mediaSource(next) !== source || changed) { if (blocked === 'autoplay') blocked = ''; bind(next); }
         else if (!blocked && !playing && !next.ended) play();
@@ -181,33 +420,42 @@ function createZhihuishuStudy({ document, window = document.defaultView, setting
         scheduled = window.setTimeout(() => { scheduled = null; refresh(); }, 0);
     }
     function cleanup() {
-        window.clearInterval(timer); window.clearTimeout(scheduled); timer = null; scheduled = null;
+        window.clearInterval(timer); window.clearTimeout(scheduled); window.clearTimeout(resumeTimer);
+        timer = null; scheduled = null; resumeTimer = null;
         observer?.disconnect(); observer = null; unbind();
+        window.removeEventListener('message', onPolymasMessage);
         signal?.removeEventListener('abort', stop); window.removeEventListener('pagehide', stop);
     }
     function start() {
         if (signal?.aborted) { status = 'stopped'; publish(); return snapshot(); }
         if (running) return resume();
-        running = true; paused = false; blocked = ''; status = 'waiting'; lastNotice = ''; generation++;
+        running = true; userPaused = false; blocked = ''; status = 'waiting'; lastNotice = ''; generation++;
+        emit({ type: 'pauseSync', paused: false });
         observer = new window.MutationObserver(records => {
             if (records.some(record => !(record.target.nodeType === 1 ? record.target : record.target.parentElement)?.closest('#yixue-ui-root'))) schedule();
         });
         observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'src', 'style', 'hidden', 'aria-hidden'] });
+        window.addEventListener('message', onPolymasMessage);
         timer = window.setInterval(refresh, Math.max(20, Number(pollMs) || 1000));
         signal?.addEventListener('abort', stop, { once: true }); window.addEventListener('pagehide', stop, { once: true });
         refresh(); return snapshot();
     }
     function pause(value = true) {
         if (!value) return resume();
-        paused = true; if (running) status = 'paused'; pauseMedia(); publish(); return snapshot();
+        userPaused = true; if (running) status = 'paused'; pauseMedia();
+        emit({ type: 'pauseSync', paused: true });
+        publish(); return snapshot();
     }
     function resume() {
         if (!running) return start();
-        paused = false; blocked = ''; lastNotice = ''; playing = false; refresh(); return snapshot();
+        userPaused = false; blocked = ''; lastNotice = ''; playing = false;
+        emit({ type: 'pauseSync', paused: false });
+        refresh(); return snapshot();
     }
     function stop() {
-        running = false; paused = false; blocked = ''; pending = null; generation++; status = 'stopped'; pauseMedia(); cleanup(); publish(); return snapshot();
+        running = false; userPaused = false; blocked = ''; pending = null; generation++; status = 'stopped'; pauseMedia(); cleanup(); publish(); return snapshot();
     }
     return { start, pause, resume, next: () => advance(true), stop, destroy: stop, snapshot };
 }
-module.exports = { classifyZhihuishu, createZhihuishuStudy };
+
+module.exports = { classifyZhihuishu, createZhihuishuStudy, setupPolymasPreviewBridge, setMediaPlaybackRate };

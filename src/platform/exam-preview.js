@@ -68,4 +68,29 @@ function prepareExamPreview(document, { signal, timeoutMs = 5000, log = () => {}
     return operation;
 }
 
-module.exports = { prepareExamPreview };
+function protectExamTimer(rawWindow, { log = () => {} } = {}) {
+    const win = require('../core/primitives').unwrapWindow(rawWindow);
+    if (!win || typeof win !== 'object') return () => {};
+    let timer = null;
+    const origAutoSubmit = typeof win.timeOverSubmitTest === 'function' ? win.timeOverSubmitTest : null;
+    if (origAutoSubmit || typeof win.maxtime === 'number') {
+        if (typeof win.maxtime === 'number' && win.maxtime > 0 && win.maxtime < 30) win.maxtime = 60;
+        if (origAutoSubmit) {
+            try {
+                win.timeOverSubmitTest = () => {
+                    log('已拦截页面倒计时自动交卷触发，请核对后自行提交试卷。', 'warning');
+                    if (typeof win.maxtime === 'number') win.maxtime = 60;
+                };
+            } catch (_) {}
+        }
+        timer = win.setInterval?.(() => {
+            if (typeof win.maxtime === 'number' && win.maxtime > 0 && win.maxtime < 25) win.maxtime = 60;
+        }, 5000);
+    }
+    return () => {
+        if (timer) win.clearInterval?.(timer);
+        if (origAutoSubmit) { try { win.timeOverSubmitTest = origAutoSubmit; } catch (_) {} }
+    };
+}
+
+module.exports = { prepareExamPreview, protectExamTimer };

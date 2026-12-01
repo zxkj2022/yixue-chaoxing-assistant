@@ -3,22 +3,29 @@
 const dialogCss = require('./dialogs.css');
 const dashboardCss = require('./dashboard.css');
 const questionCss = require('./question-panel.css');
-const { element, button } = require('./dom');
+const { element, button, brand } = require('./dom');
 const createModalHost = require('./modal');
 const createEntry = require('./entry');
 const createDashboard = require('./dashboard');
 const { createQuestionPanel } = require('./question-panel');
 
-function createUi({ document, window, bank, access, settings, updates, logoUrl = require('./logo'), onTokenSaved }) {
-    const root = element(document, 'div', { id: 'yixue-ui-root' });
+function createUi({ document, window, bank, access, settings, updates, answerCache, logoUrl = require('./logo'), onTokenSaved }) {
+    const host = element(document, 'div', { id: 'yixue-ui-root' });
+    // 使用 Open Shadow DOM 彻底隔离脚本 UI 样式与宿主页面 CSS 冲突
+    const shadow = typeof host.attachShadow === 'function' ? host.attachShadow({ mode: 'open' }) : host;
     const style = element(document, 'style', { 'data-yixue-ui-style': '', text: [dialogCss, dashboardCss, questionCss].join('\n') });
-    (document.head || document.documentElement).append(style);
-    (document.body || document.documentElement).append(root);
+    const root = element(document, 'div', { className: 'yixue-shadow-stage' });
+    shadow.append(style, root);
+    (document.body || document.documentElement).append(host);
+
     const modal = createModalHost({ document, window, root, logoUrl });
     const surfaces = new Set();
     let tokenFlight = null;
     let accessFlight = null;
     let disposed = false;
+    let miniDock = null;
+    let miniDockAction = null;
+
     const connect = () => window.open(bank.website?.() || 'https://tk.sanzwk.com', '_blank', 'noopener,noreferrer');
     async function saved(value, forAccess = false) {
         const token = forAccess ? access.saveToken(value) : bank.setToken(String(value).trim()) || bank.getToken();
@@ -26,7 +33,27 @@ function createUi({ document, window, bank, access, settings, updates, logoUrl =
         if (bank.getToken()) await Promise.all([bank.refreshBalance({ force: true }), bank.refreshCapabilities?.({ force: true })]);
         return token;
     }
-    const context = { document, window, root, bank, access, settings, updates, logoUrl, modal, connect, saveToken: value => saved(value, true) };
+    const context = { document, window, root, host, bank, access, settings, updates, answerCache, logoUrl, modal, connect, saveToken: value => saved(value, true) };
+
+    function ensureMiniDock(label, onClick) {
+        miniDockAction = onClick;
+        if (!miniDock) {
+            miniDock = button(document, '', () => miniDockAction?.(), {
+                id: 'yixue-mini-dock',
+                className: 'yixue-mini-dock',
+                'aria-label': label || '打开易学助手',
+                title: label || '打开易学助手',
+            });
+            miniDock.append(brand(document, logoUrl, 'yixue-mini-dock-icon'), element(document, 'span', { className: 'yixue-mini-dock-dot', 'aria-hidden': 'true' }));
+            root.append(miniDock);
+        }
+        miniDock.hidden = false;
+        return miniDock;
+    }
+    function hideMiniDock() {
+        if (miniDock) miniDock.hidden = true;
+    }
+
     function track(surface) {
         surfaces.add(surface);
         if (surface.onCleanup) surface.onCleanup(() => surfaces.delete(surface));
@@ -76,11 +103,24 @@ function createUi({ document, window, bank, access, settings, updates, logoUrl =
         return accessFlight;
     }
 
-    function closeSurfaces() { modal.closeAll(); for (const surface of surfaces) surface.destroy(); surfaces.clear(); }
+    function closeSurfaces() { modal.closeAll(); for (const surface of surfaces) surface.destroy(); surfaces.clear(); hideMiniDock(); }
     window.addEventListener('yixue-course-ui-suppressed', closeSurfaces);
     return {
+        overlayRoot: root,
+        shadowRoot: shadow,
         requestApiToken, requestCourseAccess,
-        showEntry: callbacks => disposed ? null : track(createEntry(context, callbacks || {})),
+        showMiniDock: ensureMiniDock,
+        hideMiniDock,
+        showEntry: function openEntry(callbacks) {
+            if (disposed) return null;
+            hideMiniDock();
+            const dialog = track(createEntry(context, callbacks || {}));
+            // 取消关闭入口弹窗后展示常驻迷你悬浮球，点击可随时重新打开
+            dialog.onCleanup(() => {
+                if (!disposed) ensureMiniDock('重新打开易学助手', () => { openEntry(callbacks); });
+            });
+            return dialog;
+        },
         showDashboard: options => disposed ? null : track(createDashboard(context, options || {})),
         showQuestionPanel: options => disposed ? null : track(createQuestionPanel(context, options || {})),
         destroy() {
@@ -89,10 +129,9 @@ function createUi({ document, window, bank, access, settings, updates, logoUrl =
             closeSurfaces();
             modal.destroy();
             window.removeEventListener('yixue-course-ui-suppressed', closeSurfaces);
-            root.remove(); style.remove();
+            host.remove();
         },
     };
 }
 
 module.exports = { createUi };
-

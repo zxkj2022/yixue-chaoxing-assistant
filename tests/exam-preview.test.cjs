@@ -1,12 +1,13 @@
 'use strict';
+const { launchBrowser } = require('./helpers/browser.cjs');
 const { before, after, test } = require('node:test');
 const assert = require('node:assert/strict');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const { bundle } = require('../scripts/build.cjs');
 let browser, script;
-before(async () => { script = bundle({ testing: true, compact: true }); browser = await chromium.launch({ channel: 'chrome', headless: true }); });
+before(async () => { script = bundle({ testing: true, compact: true }); browser = await launchBrowser(chromium); });
 after(async () => browser?.close());
-const question = id => '<section class="noSplitBx"><input type="hidden" name="answertype' + id + '" value="0"><h3 class="mark_name">' + id + '. 独立考试题干</h3><label><input type="radio" name="q' + id + '">甲</label><label><input type="radio" name="q' + id + '">乙</label></section>';
+const question = id => '<section class="noSplitBx"><input type="hidden" name="answertype' + id + '" value="0"><h3 class="mark_name">' + id + '. 独立考试题干 ' + id + '</h3><label><input type="radio" name="q' + id + '">甲</label><label><input type="radio" name="q' + id + '">乙</label></section>';
 async function fixture(t, html = '') {
     const page = await browser.newPage(); t.after(() => page.close()); page.setDefaultTimeout(4000);
     await page.route('**/*', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<!doctype html><html><head><meta charset="utf-8"></head><body>' + html + '</body></html>' }));

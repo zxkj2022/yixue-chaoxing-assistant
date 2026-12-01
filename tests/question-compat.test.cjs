@@ -1,4 +1,5 @@
 'use strict';
+const { launchBrowser } = require('./helpers/browser.cjs');
 
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
@@ -9,7 +10,7 @@ const root = path.resolve(__dirname, '..');
 const sources = require('./helpers/question-sources.cjs')(['index', 'reader', 'matcher', 'writer', 'collection-answer']);
 const bundle = '(function(){const sources=' + JSON.stringify(sources) + ';const cache={};function load(name){if(cache[name])return cache[name].exports;const module={exports:{}};cache[name]=module;new Function("require","module","exports",sources[name])(load,module,module.exports);return module.exports;}window.questionModule=load("./index.js");})();';
 let browser;
-before(async () => { browser = await chromium.launch({ channel: 'chrome', headless: true }); });
+before(async () => { browser = await launchBrowser(chromium); });
 after(async () => { await browser?.close(); });
 
 async function fixture(html, callback) {

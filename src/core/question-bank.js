@@ -31,24 +31,13 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
         notifyBalance();
     };
     const uuid = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
-    const validBase = value => {
-        const url = new URL(String(value).trim());
-        const local = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
-        if ((url.protocol !== 'https:' && !(local && url.protocol === 'http:')) || url.username || url.password || url.search || url.hash || url.pathname !== '/') {
-            throw new Error('请填写 HTTPS 网站根地址；本地测试可使用 HTTP。');
-        }
-        return url.origin;
-    };
-    const base = () => {
-        try { return canonicalBase(validBase(getValue('yixueQuestionBankBase', defaultBase))); }
-        catch (_) { return defaultBase; }
-    };
+    const base = () => defaultBase;
     const isValidToken = value => typeof value === 'string' && value === value.trim() && !value.startsWith('sub_')
         && /^(?:(?:ys|tk)_[A-Za-z0-9_-]{32,128}|[A-Za-z0-9_-]{43})$/.test(value);
     const getToken = () => {
         const token = getValue(tokenKey, '');
         const origin = getValue('yixueApiTokenOrigin', defaultBase);
-        return canonicalBase(origin) === base() && isValidToken(token) ? token : '';
+        return canonicalBase(origin) === defaultBase && isValidToken(token) ? token : '';
     };
     const clearCollection = () => {
         setValue('yixueSubmissionToken', '');
@@ -66,25 +55,12 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
             resetBalance();
         }
         setValue(tokenKey, value);
-        setValue('yixueApiTokenOrigin', base());
+        setValue('yixueApiTokenOrigin', defaultBase);
         blocked = null;
     };
-    const setBase = value => {
-        const next = canonicalBase(validBase(value));
-        if (next !== base()) {
-            resetRoute();
-            setValue(tokenKey, '');
-            setValue(pendingKey, {});
-            clearCollection();
-            blocked = null;
-            usage = '尚未查询题目';
-            resetBalance();
-        }
-        setValue('yixueQuestionBankBase', next);
-    };
     const routeState = () => {
-        const primary = base(), compatibility = primary === defaultBase && now() < compatibilityUntil;
-        return { primary, activeOrigin: compatibility ? legacyBase : primary, compatibility };
+        const compatibility = now() < compatibilityUntil;
+        return { primary: defaultBase, activeOrigin: compatibility ? legacyBase : defaultBase, compatibility };
     };
     const classifyRequestError = error => {
         const message = (typeof error === 'string' ? error : [error?.error, error?.message].filter(value => typeof value === 'string').join(' ')).slice(0, 2000);
@@ -225,7 +201,7 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
             const body = response.body || {}, ai = body.data?.ai;
             const valid = response.status === 200 && body.code === 'OK' && body.cost === 0 && body.protocol_version === '1' && ai
                 && ['enabled', 'allowed', 'ready'].every(key => typeof ai[key] === 'boolean')
-                && [null, 'glm-5.2', 'deepseek-v4-flash'].includes(ai.effective_model)
+                && (ai.effective_model === null || (typeof ai.effective_model === 'string' && ai.effective_model.trim().length > 0 && ai.effective_model.length <= 120))
                 && (ai.price_points === null || (Number.isSafeInteger(ai.price_points) && ai.price_points >= 0))
                 && ['account_disabled', 'plan_disallowed', 'service_unavailable', 'unsupported_model', 'none'].includes(ai.disabled_reason)
                 && (ai.disabled_reason !== 'none' || (ai.enabled && ai.allowed && ai.ready && ai.effective_model !== null && ai.price_points !== null));
@@ -277,6 +253,8 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
                 if (data.member && Number.isInteger(data.vip_level) && data.vip_level >= 1 && data.vip_level <= 3) balance.vip_level = data.vip_level;
                 if (typeof data.plan_name === 'string') balance.plan_name = data.plan_name.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 80);
                 balanceUpdatedAt = now(); balanceError = '';
+                // 充值或限流恢复后刷新余额时自动解除 402/429 阻断
+                if (force && blocked && [402, 429].includes(blocked.metadata?.http_status)) blocked = null;
             } else {
                 const errors = { 401: 'Token 无效或已撤销', 403: '账户停用或未获授权', 404: '题库尚未部署余额接口', 429: '查询过于频繁，请稍后刷新' };
                 balanceError = errors[response.status] || requestErrorLabel(response, '余额响应格式不匹配');
@@ -286,12 +264,27 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
         }).finally(() => { if (balanceFlight === flight) { balanceFlight = null; notifyBalance(); } }).then(balanceState);
         return flight.promise;
     };
+    const PENDING_TTL_MS = 6 * 60 * 60 * 1000;
+    const PENDING_LIMIT = 100;
+    const readPendingKey = entry => typeof entry === 'string' ? entry : typeof entry?.key === 'string' ? entry.key : '';
+    const readPendingAt = entry => typeof entry === 'object' && entry && Number.isFinite(entry.at) ? entry.at : 0;
+    const prunePending = (map, currentTime) => {
+        const cleaned = {};
+        for (const [id, entry] of Object.entries(map && typeof map === 'object' ? map : {})) {
+            const key = readPendingKey(entry);
+            if (!key) continue;
+            const at = readPendingAt(entry);
+            if (at > 0 && currentTime - at > PENDING_TTL_MS) continue;
+            cleaned[id] = entry;
+        }
+        return cleaned;
+    };
     const search = async (input, { signal, onTimeoutRetry } = {}) => {
         if (signal?.aborted) throw abortError();
         if (blocked) return blocked;
         const token = getToken();
         if (!token) return failure('请先设置新版搜题 Token。', true);
-        const aliases = { '0': 'single', '1': 'multiple', '2': 'fill', '3': 'judge', '4': 'answer', '单选题': 'single', '多选题': 'multiple', '填空题': 'fill', '判断题': 'judge', true_false: 'judge', judgement: 'judge', judgment: 'judge', completion: 'fill', 'fill-in-the-blank': 'fill' };
+        const aliases = { '0': 'single', '1': 'multiple', '2': 'fill', '3': 'judge', '4': 'answer', '5': 'answer', '6': 'answer', '7': 'answer', '8': 'fill', '9': 'fill', '10': 'fill', '单选题': 'single', '多选题': 'multiple', '填空题': 'fill', '判断题': 'judge', '简答题': 'answer', '名词解释': 'answer', '论述题': 'answer', '计算题': 'answer', true_false: 'judge', judgement: 'judge', judgment: 'judge', completion: 'fill', 'fill-in-the-blank': 'fill' };
         const type = aliases[input.type] || input.type;
         const options = Array.isArray(input.options) ? input.options : typeof input.options === 'string' ? input.options.split(/\r?\n/) : [];
         const query = {
@@ -304,15 +297,20 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
         if (!revision) { revision = uuid(); setValue('yixueTokenRevision', revision); }
         const origin = base();
         const identity = JSON.stringify([origin, revision, query]);
-        const pending = getValue(pendingKey, {});
+        const currentTime = now();
+        const pending = prunePending(getValue(pendingKey, {}), currentTime);
         const legacyIdentity = origin === defaultBase ? JSON.stringify([legacyBase, revision, query]) : '';
         if (legacyIdentity && pending[legacyIdentity] && !pending[identity]) {
             pending[identity] = pending[legacyIdentity];
             delete pending[legacyIdentity];
         }
-        if (!pending[identity] && Object.keys(pending).length >= 100) return failure('尚有较多未确认请求，请稍后重试原题，避免重复扣费。', true);
-        const idempotencyKey = pending[identity] || uuid();
-        pending[identity] = idempotencyKey;
+        if (!pending[identity] && Object.keys(pending).length >= PENDING_LIMIT) {
+            // 超出上限时按最早时间淘汰旧未确认记录，避免永久自锁
+            const sorted = Object.entries(pending).sort((a, b) => readPendingAt(a[1]) - readPendingAt(b[1]));
+            for (const [staleId] of sorted.slice(0, sorted.length - PENDING_LIMIT + 1)) delete pending[staleId];
+        }
+        const idempotencyKey = readPendingKey(pending[identity]) || uuid();
+        pending[identity] = { key: idempotencyKey, at: currentTime };
         setValue(pendingKey, pending);
         const sameAccount = () => base() === origin && getToken() === token && getValue('yixueTokenRevision', '') === revision;
         const sendSearch = async timeout => {
@@ -326,7 +324,7 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
             await delay(SEARCH_RETRY_DELAY_MS, signal);
             if (sameAccount()) {
                 if (blocked) return blocked;
-                if (getValue(pendingKey, {})[identity] !== idempotencyKey) return failure('原请求的状态已有更新，请核对现有查询结果。');
+                if (readPendingKey(getValue(pendingKey, {})[identity]) !== idempotencyKey) return failure('原请求的状态已有更新，请核对现有查询结果。');
                 response = await sendSearch(SEARCH_RETRY_TIMEOUT_MS);
             }
         }
@@ -341,7 +339,7 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
             delete latest[identity];
             setValue(pendingKey, latest);
         };
-        const messages = { 401: '搜题 Token 无效或已撤销，请重新设置。', 402: '题库额度不足，请到题库网站充值后刷新页面。', 403: '账户停用或当前查询未获授权，请到题库网站查看。', 429: '题库查询过于频繁，请稍后刷新页面重试。' };
+        const messages = { 401: '搜题 Token 无效或已撤销，请重新设置。', 402: '题库额度不足，请到题库网站充值后刷新额度再试。', 403: '账户停用或当前查询未获授权，请到题库网站查看。', 429: '题库查询过于频繁，请稍后重试。' };
         if (messages[response.status]) {
             if (response.status !== 429) forget();
             blocked = fail(messages[response.status], true);
@@ -375,7 +373,7 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
         return { code: 1, data: answerFormat === 'letters' ? answer.answer : answer.answer.replaceAll('###', '#!#'), answer_format: answerFormat, msg: metadata.is_ai === true ? 'ai' : '', cost: metadata.cost, bucket: metadata.bucket, analysis: typeof answer.analysis === 'string' ? answer.analysis : '', metadata };
     };
     return {
-        base, routeState, website: () => base() === defaultBase ? legacyBase : base(), setBase, getToken, setToken, isValidToken, search, usageLabel: () => usage, resume: () => { blocked = null; },
+        base, routeState, website: () => legacyBase, getToken, setToken, isValidToken, search, usageLabel: () => usage, resume: () => { blocked = null; },
         refreshBalance, balanceState, balanceLabel, refreshCapabilities, capabilitiesState, capabilitiesLabel,
         onBalanceChange: listener => { balanceListeners.add(listener); return () => balanceListeners.delete(listener); },
         health: async () => { const result = await jsonRequest('/api/health', { timeout: 10000 }); return result.status === 200 && result.body?.status === 'ok'; },

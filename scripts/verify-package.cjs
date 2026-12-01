@@ -5,14 +5,15 @@ const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const { compareVersions } = require('../src/core/updates');
 const root = path.resolve(__dirname, '..');
-const file = path.join(root, '易学·超星学习通助手.user.js');
+const file = path.join(root, 'dist', '易学超星学习通助手.user.js');
+const localFile = path.join(root, '易学·超星学习通助手.user.js');
 const source = fs.readFileSync(file, 'utf8');
+if (fs.existsSync(localFile)) {
+    assert.equal(createHash('sha256').update(source).digest('hex'), createHash('sha256').update(fs.readFileSync(localFile, 'utf8')).digest('hex'));
+}
 const metadata = JSON.parse(fs.readFileSync(path.join(root, 'src/metadata.json'), 'utf8'));
-const runtimeRoot = path.dirname(require.resolve((process.env.PLAYWRIGHT_MODULE || 'playwright') + '/package.json'));
-const { babelParse } = require(path.join(runtimeRoot, 'lib/transform/babelBundle.js'));
-const parsed = babelParse(source, 'yixue.user.js', false);
 const end = source.indexOf('// ==/UserScript==') + '// ==/UserScript=='.length;
-const comments = parsed.comments.filter(c => c.start > end);
+const comments = [...source.slice(end).matchAll(/\/\*[\s\S]*?\*\//g)].map(match => ({ value: match[0] }));
 const longestLine = source.slice(end).split(/\r?\n/).reduce((max, line) => Math.max(max, line.length), 0);
 assert.ok(longestLine <= 1000, `Installation code must be readable for review (longest line: ${longestLine})`);
 assert.equal(compareVersions(metadata.version, require('../package.json').version), 0);

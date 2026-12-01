@@ -6,7 +6,23 @@ const { decodeFontCopy } = require('./font-codec.js');
 
 const ROOT_SELECTOR = '.TiMu, .noSplitBx, .Py-mian1, .questionLi, [data-question-id], .question-item';
 const TITLE_SELECTOR = '.fontLabel, .Zy_TItle, .mark_name, .Py-m1-title, .question-title, .question-stem, .stem';
-const OMIT_SELECTOR = 'script,style,noscript,input,textarea,select,button,[hidden],[aria-hidden="true"],.answer,.analysis,.answer-analysis,.Py_answer,.mark_answer,.rightAnswer,.correctAnswer,.right-answer,.correct-answer,.grading-result';
+const OMIT_SELECTOR = 'script,style,noscript,input,textarea,select,button,[hidden],.answer,.analysis,.answer-analysis,.Py_answer,.mark_answer,.rightAnswer,.correctAnswer,.right-answer,.correct-answer,.grading-result';
+function isHiddenNoise(node) {
+    if (!node || node.nodeType !== 1) return false;
+    if (node.matches(OMIT_SELECTOR)) return true;
+    if (node.getAttribute('aria-hidden') === 'true') {
+        // 超星新版题目常在外层选项容器 ul.Zy_ulTop 上标记 aria-hidden="true"，不得因此丢弃选项与图片/公式
+        if (node.matches('ul.Zy_ulTop,.Zy_ulTop,.mark_letter') || node.querySelector('li[qid],.after,.optionCon,.option-content,input[type="radio"],input[type="checkbox"]')) return false;
+        return true;
+    }
+    return false;
+}
+function isInsideOmitted(element, stopAt = null) {
+    for (let cursor = element; cursor && cursor.nodeType === 1 && cursor !== stopAt; cursor = cursor.parentElement) {
+        if (isHiddenNoise(cursor)) return true;
+    }
+    return false;
+}
 // DOM profiles read the rendered question content.
 const ZH_PROFILES = [
     { root: '.question-area-content', type: 'div.flex.items-center.mb-\\[16px\\],[class*="question-type"],[class*="mb-[16px]"]', title: '.text-mainText.font-medium,[class*="question"][class*="title"]', options: 'label.user-select.group,label[class*="user-select"],label.group,[role="radio"],[role="checkbox"]' },
@@ -91,8 +107,8 @@ function resourceUrl(element) {
 function visibleText(element, { excludeMarkers = false } = {}) {
     if (!element) return '';
     const copy = element.cloneNode(true);
-    decodeFontCopy(element, copy, { ignoreSelector: OMIT_SELECTOR });
-    copy.querySelectorAll(OMIT_SELECTOR).forEach(node => node.remove());
+    decodeFontCopy(element, copy, { ignoreNode: isHiddenNoise });
+    copy.querySelectorAll(OMIT_SELECTOR + ',[aria-hidden="true"]').forEach(node => { if (isHiddenNoise(node)) node.remove(); });
     if (excludeMarkers) copy.querySelectorAll('.num_option,.num_option_dx,.addMultipleChoice,.option-label,.option-letter,.option_num,.optionNum,em[id-param]').forEach(marker => {
         const label = (marker.textContent || '').normalize('NFKC').trim();
         if (!/^[A-Z][.、:)]?$/i.test(label)) return;
@@ -114,20 +130,20 @@ function visibleText(element, { excludeMarkers = false } = {}) {
 function hasEncryptedFont(element) {
     if (!element) return false;
     const copy = element.cloneNode(true);
-    return decodeFontCopy(element, copy, { ignoreSelector: OMIT_SELECTOR });
+    return decodeFontCopy(element, copy, { ignoreNode: isHiddenNoise });
 }
 
 function cleanTitle(value) {
     return String(value || '')
         .replace(/^\s*(?:第\s*[\d一二三四五六七八九十百零〇]+\s*题\s*[:：.、]?|[（(【[]?\s*[\d一二三四五六七八九十百零〇]+\s*[）)】\].、．:：])\s*/, '')
-        .replace(/^\s*[（(【[]\s*(?:单选题?|多选题?|判断题?|填空题?)\s*[,，、]?\s*(?:\d+(?:\.\d+)?\s*(?:分|points?))?\s*[）)】\]]\s*/i, '')
+        .replace(/^\s*[（(【[]\s*(?:单选题?|多选题?|判断题?|填空题?|简答题?|名词解释|论述题?|计算题?|连线题?|完形填空|阅读理解)\s*[,，、]?\s*(?:\d+(?:\.\d+)?\s*(?:分|points?))?\s*[）)】\]]\s*/i, '')
         .trim();
 }
 
 function choiceText(element) {
     if (!element) return '';
     const content = element.querySelector('.optionCon,.option-content,.after');
-    if (content && !content.closest(OMIT_SELECTOR)) {
+    if (content && !isInsideOmitted(content, element.parentElement)) {
         const body = visibleText(content);
         if (body) return stripOptionLabel(body);
     }
@@ -205,12 +221,15 @@ function readFields(root) {
     const editors = namedEditors.length ? namedEditors : Array.from(root.querySelectorAll('.edui-editor'));
     const fields = editors.filter(item => !editors.some(other => other !== item && other.contains(item)))
         .map(element => ({ kind: 'editor', element, id: element.dataset.editorId || (element.name?.startsWith('answerEditor') && element.name) || element.id }));
-    const controls = Array.from(root.querySelectorAll('textarea,input[type="text"],[contenteditable="true"],.answerInput'));
+    const controls = Array.from(root.querySelectorAll('.ProseMirror,.tiptap,textarea,input[type="text"],[contenteditable="true"],.answerInput'));
     for (const element of controls) {
         if (fields.some(field => field.element === element || field.element.contains(element) || element.contains(field.element))) continue;
         if (element.closest('.edui-editor')) continue;
         if (element.type === 'hidden' || element.hidden || element.closest('[hidden],[aria-hidden="true"]')) continue;
-        fields.push({ kind: element.isContentEditable || element.getAttribute('contenteditable') === 'true' || !['INPUT', 'TEXTAREA'].includes(element.tagName) ? 'contenteditable' : 'input', element, id: element.id });
+        const kind = element.matches('.ProseMirror,.tiptap') ? 'prosemirror'
+            : (element.isContentEditable || element.getAttribute('contenteditable') === 'true' || !['INPUT', 'TEXTAREA'].includes(element.tagName)) ? 'contenteditable'
+            : 'input';
+        fields.push({ kind, element, id: element.id });
     }
     if (!fields.length) {
         for (const iframe of root.querySelectorAll('iframe[id^="ueditor"],iframe[id*="Editor"]')) {
@@ -221,11 +240,32 @@ function readFields(root) {
     return fields;
 }
 
+function readMatchingBoxes(root) {
+    return Array.from(root.querySelectorAll('.line_answer_ct .selectBox, .thirdUlList .dept_select'));
+}
+
+function readCompositeSubs(root, type) {
+    const selector = type === 'cloze' ? '.filling_answer' : '.reading_answer';
+    const blocks = Array.from(root.querySelectorAll(selector));
+    return blocks.map(block => {
+        const spans = Array.from(block.querySelectorAll('span.saveSingleSelect'));
+        return {
+            element: block,
+            options: spans.map((el, idx) => ({
+                index: idx,
+                element: el,
+                text: visibleText(el),
+                letter: (el.getAttribute('data') || el.textContent || String.fromCharCode(65 + idx)).trim().toUpperCase(),
+            })),
+        };
+    }).filter(sub => sub.options.length > 0);
+}
+
 function readAssets(root) {
     const assets = [];
     const seen = new Set();
     root.querySelectorAll('img,[data-latex],[data-formula],math').forEach(element => {
-        if (element.closest(OMIT_SELECTOR)) return;
+        if (isInsideOmitted(element, root.parentElement)) return;
         let asset;
         const formula = formulaText(element).trim();
         if (formula) asset = { kind: 'formula', formula: formula.slice(0, 4000), alt: element.getAttribute('alt') || '' };
@@ -254,7 +294,13 @@ function readQuestions(document) {
         const typeText = (profile?.type && visibleText(element.querySelector(profile.type))) || typeInput?.value || element.dataset.type || element.querySelector('li[qtype]')?.getAttribute('qtype') || visibleText(element.querySelector('.type_tit'));
         let type = normalizeType(typeText);
         if (type === 'unknown') type = normalizeType(titleText);
-        const choices = readChoices(element, profile, type);
+        const matchingBoxes = readMatchingBoxes(element);
+        if (type === 'unknown' && matchingBoxes.length) type = 'matching';
+        const subQuestions = ['cloze', 'reading'].includes(type) ? readCompositeSubs(element, type)
+            : element.querySelector('.filling_answer span.saveSingleSelect') ? (type = 'cloze', readCompositeSubs(element, 'cloze'))
+            : element.querySelector('.reading_answer span.saveSingleSelect') ? (type = 'reading', readCompositeSubs(element, 'reading'))
+            : [];
+        const choices = ['matching', 'cloze', 'reading'].includes(type) ? [] : readChoices(element, profile, type);
         const fields = readFields(element);
         if (type === 'unknown' && choices.length) {
             if (element.querySelector('input[type="checkbox"],[role="checkbox"]')) type = 'multiple';
@@ -287,7 +333,10 @@ function readQuestions(document) {
             }) || null,
         } : null;
         const nativeId = (typeInput?.name || typeInput?.id)?.replace(/^(?:answertype|type)/, '') || legacyId || '';
-        return { id: suffix, nativeId, title, type, options: choices.map(item => item.text), choices, fields, element, assets, host, encryptedFont };
+        const options = type === 'matching'
+            ? Array.from(element.querySelectorAll('.line_answer_ct .firstUlList li, .line_answer_ct .secondUlList li')).map(li => visibleText(li)).filter(Boolean)
+            : choices.map(item => item.text);
+        return { id: suffix, nativeId, title, type, options, choices, fields, matchingBoxes, subQuestions, element, assets, host, encryptedFont };
     }).filter(question => question?.title);
 }
 

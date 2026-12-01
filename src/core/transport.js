@@ -18,11 +18,15 @@ function createHttpError(result, url) {
     const action = sessionExpired || status === 401 ? '请重新登录后重试。' : status === 403 ? '请在学习通页面确认当前会话和访问权限。' : retryable ? '请稍后重试。' : '请在学习通页面核对任务和请求参数。';
     return Object.assign(new Error(reason + '（HTTP ' + status + '），' + action + ' 接口：' + endpoint), { status, endpoint, retryable, sessionExpired });
 }
-function createTransport({ base, send, createXhr = () => new XMLHttpRequest(), pageUrl = base }) {
+function createTransport({ base, send, createXhr = () => new XMLHttpRequest(), pageUrl = base, preferNative = false }) {
     const page = new URL(pageUrl);
+    const baseOrigin = new URL(base).origin;
     const vpnPrefix = readVpnPrefix(page.pathname);
+    const usesEnlinkVpn = Boolean(vpnPrefix && (page.searchParams.has('enlink-vpn') || /enlink/i.test(page.href)));
     const proxyUrl = url => {
         if (!vpnPrefix) return url;
+        // 仅对同源或当前课程基准域的请求挂载 WebVPN 隧道前缀，避免污染外域（如 zhibo/k/stat2-ans）
+        if (url.origin !== page.origin && url.origin !== baseOrigin) return url;
         const prefixed = url.pathname === vpnPrefix || url.pathname.startsWith(vpnPrefix + '/');
         return new URL((prefixed ? url.pathname : vpnPrefix + url.pathname) + url.search + url.hash, page.origin);
     };
@@ -42,8 +46,9 @@ function createTransport({ base, send, createXhr = () => new XMLHttpRequest(), p
             try {
                 let target = new URL(details.url, base);
                 if (!['https:', 'http:'].includes(target.protocol)) return fail('学习通请求地址无效');
+                const proxied = target.origin === page.origin || target.origin === baseOrigin;
                 target = proxyUrl(target);
-                if (vpnPrefix && !target.searchParams.has('enlink-vpn')) {
+                if (usesEnlinkVpn && proxied && !target.searchParams.has('enlink-vpn')) {
                     // Append the VPN marker without serializing signed fields.
                     const hash = target.hash;
                     target.hash = '';
@@ -58,6 +63,7 @@ function createTransport({ base, send, createXhr = () => new XMLHttpRequest(), p
                         if (['https:', 'http:'].includes(referer.protocol)) headers[key] = proxyUrl(referer).href;
                     } catch { /* Leave non-URL header values to the browser. */ }
                 }
+                const hasRestrictedHeader = Object.keys(headers).some(key => /^(referer|origin|host|cookie|user-agent|sec-)/i.test(key));
                 const inspect = result => {
                     if (settled) return;
                     if (isLoginResponse(result)) {
@@ -74,21 +80,33 @@ function createTransport({ base, send, createXhr = () => new XMLHttpRequest(), p
                         xhr.open(method, target.href, true);
                         xhr.timeout = timeout; xhr.withCredentials = true;
                         for (const [key, value] of Object.entries(headers)) if (!/^(referer|origin|host|cookie|user-agent|sec-)/i.test(key)) xhr.setRequestHeader(key, value);
-                        const load = () => inspect({ status: xhr.status, responseText: xhr.responseText, finalUrl: xhr.responseURL });
-                        xhr.onload = load;
-                        xhr.onreadystatechange = () => { if (xhr.readyState === 4) load(); };
+                        xhr.onload = () => inspect({ status: xhr.status, responseText: xhr.responseText, finalUrl: xhr.responseURL });
                         xhr.onerror = () => fail('学习通请求失败，请检查网络后重试。');
                         xhr.ontimeout = () => fail('学习通请求超时，请稍后重试。');
                         xhr.onabort = () => finish(abortError());
                         xhr.send(['GET', 'HEAD'].includes(method) ? null : details.data ?? null);
-                    } catch { fail(createHttpError(loginResponse, target.href)); }
+                    } catch { fail(loginResponse ? createHttpError(loginResponse, target.href) : '学习通请求失败，请检查网络后重试。'); }
                 };
                 signal?.addEventListener('abort', cancel, { once: true });
                 timer = setTimeout(() => { fail('学习通请求超时，请检查网络后重试。'); try { handle?.abort(); } catch {} }, timeout + 1000);
+                // 同源且无需特权请求头时优先原生 XHR，避开未收录高校 @connect 限制
+                if (preferNative && target.origin === page.origin && !hasRestrictedHeader) {
+                    nativeRequest(null);
+                    return;
+                }
                 handle = send({
                     ...details, url: target.href, method, headers, timeout,
                     onload: inspect,
-                    onerror: error => fail(/permission|Refused to connect/i.test(String(error?.error || error || '')) ? '学习通请求被脚本管理器阻止，请添加 @connect 权限：' + target.hostname : '学习通请求失败，请检查网络后重试。'),
+                    onerror: error => {
+                        const permission = /permission|Refused to connect|not (?:permitted|allowed)|whitelist/i.test(String(error?.error || error || ''));
+                        if (permission && !fallback && target.origin === page.origin) {
+                            nativeRequest(null);
+                            return;
+                        }
+                        fail(permission
+                            ? `学习通请求被脚本管理器拦截，请在脚本头部添加 // @connect ${target.hostname} 或改从 passport2.chaoxing.com 登录访问。`
+                            : '学习通请求失败，请检查网络后重试。');
+                    },
                     ontimeout: () => fail('学习通请求超时，请稍后重试。'),
                     onabort: () => finish(abortError()),
                 });

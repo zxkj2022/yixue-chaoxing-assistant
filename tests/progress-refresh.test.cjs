@@ -1,11 +1,12 @@
 'use strict';
+const { launchBrowser, BUILT_SCRIPT } = require('./helpers/browser.cjs');
 const { before, after, test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const metadata = require('../src/metadata.json');
 let browser;
-before(async () => { browser = await chromium.launch({ channel: 'chrome', headless: true }); });
+before(async () => { browser = await launchBrowser(chromium); });
 after(async () => browser?.close());
 
 async function fixture(t, { draft = false, rejectSubmit = false, timeoutSearch = false } = {}) {
@@ -45,7 +46,7 @@ async function fixture(t, { draft = false, rejectSubmit = false, timeoutSearch =
             return { abort() { details.onabort?.(); } };
         };
     }, { draft, version: metadata.version, timeoutSearch });
-    await page.addScriptTag({ content: fs.readFileSync('易学·超星学习通助手.user.js', 'utf8') });
+    await page.addScriptTag({ content: fs.readFileSync(BUILT_SCRIPT, 'utf8') });
     await page.locator('#yixue-run-course').click();
     for (let i = 0; i < 45; i++) {
         await page.clock.runFor(1000);

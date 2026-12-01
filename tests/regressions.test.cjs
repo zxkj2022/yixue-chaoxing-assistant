@@ -24,14 +24,12 @@ test('API host changes preserve only the trusted legacy token and accept ys_ tok
     assert.match(bank.getToken(), /^ys_/);
     for (const value of ['ys_short', ' ys_' + 'a'.repeat(40), 'ys_' + '<'.repeat(40), 'sub_' + 'a'.repeat(40)]) assert.equal(bank.isValidToken(value), false);
 });
-test('custom API origins keep credential boundaries during the migration', () => {
+test('API base is locked to the official origin and ignores stored custom hosts', () => {
     const token = 'tk_' + 'a'.repeat(40);
     const { bank } = bankFixture({ [key]: token, yixueQuestionBankBase: 'https://custom.example', yixueApiTokenOrigin: legacy });
-    assert.equal(bank.base(), 'https://custom.example');
-    assert.equal(bank.getToken(), '');
-    bank.setToken('ys_' + 'b'.repeat(40));
-    bank.setBase(api);
-    assert.equal(bank.getToken(), '');
+    assert.equal(bank.base(), api);
+    assert.equal(bank.setBase, undefined);
+    assert.equal(bank.getToken(), token);
 });
 test('membership fields survive normalization without inventing a VIP tier', async () => {
     const { bank, requests } = bankFixture({ [key]: 'ys_' + 'a'.repeat(40) }, { code: 'OK', cost: 0, data: { points: 82, member: true, member_until: 1900000000, daily_limit: 200, daily_remaining: 120, vip_level: 3, plan_name: 'VVIP' } });
@@ -73,7 +71,7 @@ test('saved speed changes apply to the current video at the next heartbeat', asy
     s.onWait = () => { s.rate = 4; };
     assert.equal(await runVideo(s.task, s.env), 'confirmed');
     assert.deepEqual(s.reports.map(url => Number(url.searchParams.get('playingTime'))), [0, 240, 300]);
-    assert.ok(s.waits.every(ms => ms === 60000));
+    assert.deepEqual(s.waits, [60000, 15000]);
 });
 test('restricted speed reports the actual rate and retains the platform restriction', async () => {
     const s = videoFixture({ rate: 8, duration: 61, property: { doublespeed: 0, fastforward: true } });

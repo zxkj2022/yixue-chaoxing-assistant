@@ -1,4 +1,5 @@
 'use strict';
+const { launchBrowser } = require('./helpers/browser.cjs');
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
@@ -6,7 +7,7 @@ const path = require('node:path');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const root = path.resolve(__dirname, '..');
 let browser;
-before(async () => { browser = await chromium.launch({ channel: 'chrome', headless: true }); });
+before(async () => { browser = await launchBrowser(chromium); });
 after(async () => { await browser?.close(); });
 const sources = require('./helpers/question-sources.cjs')(['reader', 'matcher', 'collection-answer']);
 const bundle = '(function(){const sources=' + JSON.stringify(sources) + ';const cache={};function load(name){if(cache[name])return cache[name].exports;const module={exports:{}};cache[name]=module;new Function("require","module","exports",sources[name])(load,module,module.exports);return module.exports;}window.collectionReader=load("./reader.js");})();';

@@ -16,13 +16,14 @@ function isSupportedSite(href) {
 }
 
 function vpnPrefix(pathname) {
-    return pathname.match(/^(.*\/https?\/(?:\d{1,5}\/)?[a-z0-9]+)(?:\/|$)/i)?.[1] || '';
+    return pathname.match(/^(.*\/https?\/(?:\d{1,5}\/)?[a-z0-9._-]+)(?:\/|$)/i)?.[1] || '';
 }
 function classifyPage(href) {
     const path = new URL(href).pathname;
     if (/\/mycourse\/(?:stu|studentcourse)\/?$/.test(path)) return 'entry';
     if (/\/mooc-ans\/course\/(?:portal\/)?(?:yixue-console|999999999[\d.]+)(?:\.html)?\/?$/.test(path)) return 'dashboard';
     if (/\/mycourse\/studentstudy\/?$/.test(path)) return 'study';
+    if (/\/page\/quiz\/stu\/answerQuestion2(?:\/|$)/i.test(path)) return 'work';
     if (/\/work\/(?:getAllWork|list)|\/mooc2\/work\/list/.test(path)) return 'work-list';
     if (/\/work\/(?:doHomeWorkNew|dowork)|\/mooc2\/work\/dowork/.test(path)) return 'work';
     if (/\/(?:api\/work|work\/phone\/work)\/?$/.test(path)) return 'work';
@@ -30,22 +31,33 @@ function classifyPage(href) {
     if (/exam-list|examnotes|\/exam\/test\/?$/.test(path)) return 'exam-list';
     return 'other';
 }
+function rootFamily(host) {
+    const labels = String(host || '').toLowerCase().split('.').filter(Boolean);
+    if (labels.length <= 2) return labels.join('.');
+    const tail2 = labels.slice(-2).join('.');
+    if (['edu.cn', 'com.cn', 'net.cn', 'org.cn', 'gov.cn', 'ac.cn'].includes(tail2)) return labels.slice(-3).join('.');
+    return tail2;
+}
 function studyOrigin(url, serverHost, prefix) {
     if (prefix) return url.origin;
     if (serverHost) {
         try {
             const candidate = new URL(serverHost, url);
-            const family = host => host.replace(/^[^.]+\./, '');
             const studyHost = /^mooc1(?:-\d+|-api)?\./i.test(candidate.hostname);
             if (['https:', 'http:'].includes(candidate.protocol) && !candidate.username && !candidate.password &&
                 candidate.pathname === '/' && !candidate.search && !candidate.hash &&
-                (candidate.origin === url.origin || (studyHost && family(candidate.hostname) === family(url.hostname)))) {
+                (candidate.origin === url.origin || (studyHost && rootFamily(candidate.hostname) === rootFamily(url.hostname)))) {
                 return candidate.origin;
             }
         } catch (_) { /* An invalid page setting must not replace the course server. */ }
     }
-    // The modern portal serves the course shell; legacy study APIs live on mooc1.
-    return url.hostname === 'mooc2-ans.chaoxing.com' ? 'https://mooc1.chaoxing.com' : url.origin;
+    // 现代课程门户（mooc2-ans.*）对应经典学习接口节点（mooc1.*）
+    if (/^mooc2-ans\./i.test(url.hostname)) {
+        const converted = new URL(url.origin);
+        converted.hostname = url.hostname.replace(/^mooc2-ans\./i, 'mooc1.');
+        return converted.origin;
+    }
+    return url.origin;
 }
 function readCourseContext(href, { title = '', cookie = '', document: page, serverHost = '' } = {}) {
     const url = new URL(href);

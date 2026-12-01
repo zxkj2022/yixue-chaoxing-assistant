@@ -66,9 +66,20 @@ function waitForChangedQuestions(workflow, document, previous, { signal, timeout
     });
 }
 
-async function runQuestionPages(workflow, document, { signal, useAi, onPage, waitIfPaused, timeoutMs = 5000, settleMs = 100, maxPages = 200 } = {}) {
+async function runQuestionPages(workflow, document, { signal, useAi, bypassCache = false, onPage, waitIfPaused, continueOnMiss = true, autoNext = () => true, timeoutMs = 5000, settleMs = 100, maxPages = 200 } = {}) {
     const combined = { total: 0, matched: 0, answered: 0, accuracy: 0, results: [], stopped: false, pages: 0 };
     const seen = new Set();
+    const persistKey = (() => {
+        try { const u = new URL(document.URL); return 'yixueExamProgress:' + u.origin + u.pathname; }
+        catch (_) { return ''; }
+    })();
+    const saveProgress = () => {
+        try {
+            if (persistKey && document.defaultView?.sessionStorage) {
+                document.defaultView.sessionStorage.setItem(persistKey, JSON.stringify({ total: combined.total, matched: combined.matched, answered: combined.answered, pages: combined.pages, updatedAt: Date.now() }));
+            }
+        } catch (_) {}
+    };
     for (let index = 0; index < maxPages; index++) {
         if (signal?.aborted) { combined.stopped = true; break; }
         let questions = workflow.read(document);
@@ -79,7 +90,7 @@ async function runQuestionPages(workflow, document, { signal, useAi, onPage, wai
         const fingerprint = questionFingerprint(questions);
         if (!questions.length || seen.has(fingerprint)) break;
         seen.add(fingerprint);
-        const result = await workflow.run(document, { signal, useAi, apply: true });
+        const result = await workflow.run(document, { signal, useAi, apply: true, bypassCache });
         combined.total += result.total;
         combined.matched += result.matched || 0;
         combined.answered += result.answered;
@@ -87,9 +98,11 @@ async function runQuestionPages(workflow, document, { signal, useAi, onPage, wai
         combined.pages++;
         combined.accuracy = combined.total ? combined.answered / combined.total * 100 : 0;
         combined.stopped = Boolean(result.stopped || signal?.aborted);
+        saveProgress();
         onPage?.(combined);
+        const allowNext = typeof autoNext === 'function' ? autoNext() !== false : autoNext !== false;
         const complete = result.total > 0 && result.answered === result.total && result.results.length === result.total && result.results.every(item => item.matched && item.applied);
-        if (combined.stopped || !complete) break;
+        if (combined.stopped || !allowNext || (!continueOnMiss && !complete)) break;
         try { await waitIfPaused?.(signal); }
         catch (error) {
             if (signal?.aborted || error?.name === 'AbortError') { combined.stopped = true; break; }

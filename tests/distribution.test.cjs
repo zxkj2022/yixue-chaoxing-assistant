@@ -1,4 +1,5 @@
 'use strict';
+const { launchBrowser } = require('./helpers/browser.cjs');
 const { before, after, test } = require('node:test');
 const assert = require('node:assert/strict');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
@@ -26,7 +27,7 @@ for (const compact of [false, true]) test('distribution metadata rewrite preserv
 let browser, distributed;
 before(async () => {
     distributed = rewriteDistributionMetadata(bundle());
-    browser = await chromium.launch({ channel: 'chrome', headless: true });
+    browser = await launchBrowser(chromium);
 });
 after(async () => { await browser?.close(); });
 

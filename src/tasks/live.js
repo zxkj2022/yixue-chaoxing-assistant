@@ -36,7 +36,16 @@ async function runClassReplay(task, env) {
             env.progress(Math.floor(position / duration * 100));
         }
     }
-    env.log('课堂直播回放进度已上传，请在学习通查看完成状态：' + env.name, 'info', 'status');
+    if (await env.verifyCompletion?.()) {
+        env.log('课堂直播回放已确认完成：' + env.name, 'success', 'status');
+        return 'confirmed';
+    }
+    await env.wait(3000, env.signal);
+    if (await env.verifyCompletion?.()) {
+        env.log('课堂直播回放已确认完成：' + env.name, 'success', 'status');
+        return 'confirmed';
+    }
+    env.log('课堂直播回放进度已上传，平台尚未即时刷新，请在学习通或稍后刷新进度确认：' + env.name, 'info', 'status');
     return 'skipped';
 }
 
@@ -157,7 +166,16 @@ async function runLive(task, env) {
         await env.wait((next - current) * 1000, env.signal);
         position = next;
     }
-    env.log('直播回放进度已上传，请在学习通查看完成状态：' + env.name, 'info', 'status');
+    if (await env.verifyCompletion?.()) {
+        env.log('直播回放已确认完成：' + env.name, 'success', 'status');
+        return 'confirmed';
+    }
+    await env.wait(3000, env.signal);
+    if (await env.verifyCompletion?.()) {
+        env.log('直播回放已确认完成：' + env.name, 'success', 'status');
+        return 'confirmed';
+    }
+    env.log('直播回放进度已上传，平台尚未即时刷新，请在学习通或稍后刷新进度确认：' + env.name, 'info', 'status');
     return 'skipped';
 }
 

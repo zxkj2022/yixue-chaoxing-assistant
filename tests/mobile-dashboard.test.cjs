@@ -1,4 +1,5 @@
 'use strict';
+const { launchBrowser } = require('./helpers/browser.cjs');
 const { before, after, test } = require('node:test');
 const assert = require('node:assert/strict');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
@@ -6,7 +7,7 @@ const { bundle } = require('../scripts/build.cjs');
 const fs = require('node:fs');
 const testingBundle = bundle({ testing: true, compact: true });
 let browser;
-before(async () => { browser = await chromium.launch({ channel: 'chrome', headless: true }); });
+before(async () => { browser = await launchBrowser(chromium); });
 after(async () => { await browser?.close(); });
 
 async function fixture(t, { width = 390, height = 844, desktop = false, desktopWidth = 980 } = {}) {
@@ -65,7 +66,7 @@ test('phone desktop mode uses a readable phone layout', async t => {
         return values;
     });
     assert.ok(scales.every(value => Math.abs(value - 980 / 390) < .01), JSON.stringify(scales));
-    const metrics = await page.evaluate(() => ({ zoom: Number(getComputedStyle(document.documentElement).zoom), bodyWidth: parseFloat(getComputedStyle(document.body).width), columns: getComputedStyle(document.querySelector('.yixue-dashboard-columns')).flexDirection }));
+    const metrics = await page.evaluate(() => ({ zoom: Number(getComputedStyle(document.documentElement).zoom), bodyWidth: parseFloat(getComputedStyle(document.body).width), columns: getComputedStyle((document.getElementById('yixue-ui-root')?.shadowRoot || document).querySelector('.yixue-dashboard-columns')).flexDirection }));
     assert.ok(Math.abs(metrics.bodyWidth - 390) <= 1, JSON.stringify(metrics)); assert.equal(metrics.columns, 'column');
     const progress = await page.locator('.yixue-overview').boundingBox(), tasks = await page.locator('.yixue-task-card').boundingBox();
     assert.ok(progress.y < tasks.y); assert.ok(progress.width / metrics.zoom >= 365);

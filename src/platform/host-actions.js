@@ -1,6 +1,7 @@
 'use strict';
 
 const { isLoginResponse } = require('../core/transport');
+const { unwrapWindow } = require('../core/primitives');
 
 function acceptedResponse(status, body, finalUrl) {
     const responseText = typeof body === 'string' ? body : '';
@@ -12,7 +13,8 @@ function acceptedResponse(status, body, finalUrl) {
 }
 
 // Observe the quiz frame's own save/submit requests through response completion.
-function observeHostActions(host, { signal, timeoutMs = 10000, settleMs = 100 } = {}) {
+function observeHostActions(rawHost, { signal, timeoutMs = 10000, settleMs = 100 } = {}) {
+    const host = unwrapWindow(rawHost);
     let resolveResult, timer, settleTimer, finished = false, observed = 0, pending = 0, failed = false, available = false;
     let armed = false, stageObserved = 0;
     const cleanups = [];
@@ -32,7 +34,7 @@ function observeHostActions(host, { signal, timeoutMs = 10000, settleMs = 100 } 
         try {
             const base = new URL(host.location.href), target = new URL(String(url), base);
             return target.origin === base.origin && /\/work\//i.test(target.pathname)
-                && /(?:save|submit|addStudentWork|addWork|commit)/i.test(target.pathname.split('/').at(-1))
+                && /(?:save|submit|addStudentWork|addWork|commit|subWork|doPhomework|saveWork|commitWork)/i.test(target.pathname.split('/').at(-1))
                 && /^(?:GET|POST|PUT|PATCH)$/i.test(String(method || 'GET'));
         } catch (_) { return false; }
     };
@@ -96,6 +98,27 @@ function observeHostActions(host, { signal, timeoutMs = 10000, settleMs = 100 } 
             available ||= prototype.open === wrappedOpen && prototype.send === wrappedSend;
         }
     } catch (_) { /* Retention still protects the document when observation is unavailable. */ }
+    // 捕获原生 form.submit() 表单跳转提交
+    try {
+        const formProto = host?.HTMLFormElement?.prototype;
+        if (typeof formProto?.submit === 'function') {
+            const originalSubmit = formProto.submit;
+            const wrappedSubmit = function () {
+                const action = this?.getAttribute?.('action') || this?.action || host.location?.href || '';
+                const end = begin(action, this?.method || 'POST');
+                if (end) {
+                    const onNav = () => end(true);
+                    host.addEventListener?.('pagehide', onNav, { once: true });
+                    cleanups.push(() => host.removeEventListener?.('pagehide', onNav));
+                    setTimeout(() => end(true), 1500);
+                }
+                return originalSubmit.apply(this, arguments);
+            };
+            formProto.submit = wrappedSubmit;
+            cleanups.push(() => { if (formProto.submit === wrappedSubmit) formProto.submit = originalSubmit; });
+            available ||= formProto.submit === wrappedSubmit;
+        }
+    } catch (_) {}
     if (!available) finish('unavailable');
     else if (signal?.aborted) finish('aborted');
     else {

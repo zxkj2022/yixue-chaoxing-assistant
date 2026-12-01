@@ -2,7 +2,8 @@
 
 const { readQuestions, collectQuestions, isReviewDocument, waitForQuestions, questionsReady } = require('./reader.js');
 const { matchAnswer, isBooleanChoice } = require('./matcher.js');
-const { applyAnswer } = require('./writer.js');
+const { applyAnswer, applyAnswerAsync } = require('./writer.js');
+const { decodeDocumentInPlace, prepareDocumentFonts } = require('./font-codec.js');
 const { delay, abortError } = require('../core/primitives.js');
 
 function waitForResult(promise, signal) {
@@ -16,13 +17,14 @@ function waitForResult(promise, signal) {
     });
 }
 
-function createQuestionWorkflow({ bank, settings, transport, unsafeWindow, onLog, waitIfPaused, onCollect, wait = delay, now = Date.now } = {}) {
+function createQuestionWorkflow({ bank, settings, transport, unsafeWindow, answerCache, onLog, onQuestionProgress, waitIfPaused, onCollect, wait = delay, now = Date.now } = {}) {
     void transport;
     const log = (message, level = 'info') => { if (typeof onLog === 'function') onLog(message, level); };
     let running = null;
     let lastQueryEndedAt = null, queryDelay = 2000, queryFailures = 0;
 
-    async function execute(document, { signal, useAi, apply = true } = {}) {
+    async function execute(document, { signal, useAi, apply = true, bypassCache = false } = {}) {
+        try { await prepareDocumentFonts(document); decodeDocumentInPlace(document); } catch (_) {}
         let questions = readQuestions(document);
         const results = [];
         let stopped = false;
@@ -46,9 +48,13 @@ function createQuestionWorkflow({ bank, settings, transport, unsafeWindow, onLog
         }
         if (signal?.aborted) return { total: questions.length, answered: 0, accuracy: 0, results, stopped: true };
         if (questions.some(question => question.encryptedFont)) {
-            try { questions = await waitForQuestions(document, { signal, timeoutMs: 1500, settleMs: 75, requireDecoded: true }); }
-            catch (error) {
+            try {
+                await prepareDocumentFonts(document);
+                decodeDocumentInPlace(document);
+                questions = await waitForQuestions(document, { signal, timeoutMs: 1500, settleMs: 75, requireDecoded: true });
+            } catch (error) {
                 if (error?.name === 'AbortError') return { total: questions.length, answered: 0, accuracy: 0, results, stopped: true };
+                decodeDocumentInPlace(document);
                 questions = readQuestions(document);
             }
         }
@@ -56,7 +62,8 @@ function createQuestionWorkflow({ bank, settings, transport, unsafeWindow, onLog
         // Start collection alongside answering; retain the page snapshot until it is sent.
         let collection;
         try { collection = Promise.resolve(onCollect?.(document)).catch(() => {}); } catch { collection = Promise.resolve(); }
-        for (const question of questions) {
+        for (let qIndex = 0; qIndex < questions.length; qIndex++) {
+            const question = questions[qIndex];
             if (signal?.aborted) { stopped = true; break; }
             if (typeof waitIfPaused === 'function') {
                 try { await waitIfPaused(signal); }
@@ -68,9 +75,29 @@ function createQuestionWorkflow({ bank, settings, transport, unsafeWindow, onLog
             if (signal?.aborted) { stopped = true; break; }
             if (question.encryptedFont) {
                 results.push({ id: question.id, matched: false, answer: '', applied: false, reason: 'encrypted-font', fatal: false });
+                onQuestionProgress?.({ index: qIndex, total: questions.length, id: question.id, status: 'miss', title: question.title, options: question.options, answer: '', analysis: '', element: question.element });
                 log('题目 ' + question.id + '：加密字体未还原，已跳过查询；页面字体可能尚未加载或当前字形不受支持，请重新加载题目后重试。', 'warn');
                 continue;
             }
+            onQuestionProgress?.({ index: qIndex, total: questions.length, id: question.id, status: 'searching', title: question.title, options: question.options, answer: '', analysis: '', element: question.element });
+
+            const apiType = isBooleanChoice(question) ? 'judge'
+                : ['single', 'multiple', 'fill', 'judge', 'answer'].includes(question.type) ? question.type
+                : 'unknown';
+
+            // 优先查询本地近期缓存（仅 text 正文答案，零扣费秒填；手动强制重查时跳过缓存）
+            const cached = bypassCache ? null : answerCache?.lookup?.({ title: question.title, options: question.options, type: apiType });
+            if (cached) {
+                const matched = matchAnswer(question, cached.answer, { answerFormat: 'text' });
+                if (matched.matched) {
+                    const outcome = apply ? await applyAnswerAsync(question, cached.answer, { unsafeWindow, answerFormat: 'text' }) : { ...matched, applied: false };
+                    results.push({ id: question.id, hit: true, matched: outcome.matched, answer: cached.answer, answer_format: 'text', applied: outcome.applied, reason: outcome.reason || '', fatal: false, analysis: cached.analysis || '', cached: true, metadata: { is_ai: cached.is_ai } });
+                    onQuestionProgress?.({ index: qIndex, total: questions.length, id: question.id, status: outcome.applied ? (cached.is_ai ? 'ai' : 'bank') : 'miss', title: question.title, options: question.options, answer: cached.answer, analysis: cached.analysis || '', source: '本地缓存', element: question.element });
+                    log('题目 ' + question.id + (outcome.applied ? ' 本地缓存命中并已填写（免扣费）。' : ' 本地缓存已命中，请人工核对。'), outcome.applied ? 'info' : 'warn');
+                    continue;
+                }
+            }
+
             const cooldown = lastQueryEndedAt === null ? 0 : Math.max(0, queryDelay - (now() - lastQueryEndedAt));
             if (cooldown) {
                 try {
@@ -86,7 +113,7 @@ function createQuestionWorkflow({ bank, settings, transport, unsafeWindow, onLog
             try {
                 const ai = useAi ?? settings?.get?.('doAI', true) ?? true;
                 response = await bank.search({
-                    title: question.title, options: question.options.slice(), type: isBooleanChoice(question) ? 'judge' : question.type, use_ai: ai === true,
+                    title: question.title, options: question.options.slice(), type: apiType, use_ai: ai === true,
                 }, {
                     signal,
                     onTimeoutRetry: ms => log('题目 ' + question.id + '：题库查询超时，' + ms / 1000 + ' 秒后重试本题，沿用原请求标识。'),
@@ -98,13 +125,20 @@ function createQuestionWorkflow({ bank, settings, transport, unsafeWindow, onLog
                 const successful = Number(response?.code) === 1;
                 const answer = successful ? response.data : '';
                 const answerFormat = response?.answer_format || 'text';
+                const analysis = typeof response?.analysis === 'string' ? response.analysis : '';
+                const isAi = response?.metadata?.is_ai === true || response?.msg === 'ai';
+                if (successful) {
+                    answerCache?.save?.({ title: question.title, options: question.options, type: apiType, answer, answer_format: answerFormat, analysis, is_ai: isAi });
+                }
                 const matched = successful ? matchAnswer(question, answer, { answerFormat }) : { matched: false, reason: response?.reason || 'not-found' };
-                const outcome = matched.matched && apply ? applyAnswer(question, answer, { unsafeWindow, answerFormat }) : { ...matched, applied: false };
-                results.push({ id: question.id, hit: successful, matched: outcome.matched, answer, answer_format: answerFormat, applied: outcome.applied, reason: outcome.reason || '', fatal: response?.fatal === true, analysis: typeof response?.analysis === 'string' ? response.analysis : '', metadata: response?.metadata ? { ...response.metadata } : {} });
-                const reasons = { 'empty-answer': '参考答案为空', 'blank-count': '参考答案数量与填空数量不符', 'unsupported-type': '暂不支持此题型', 'answer-count': '参考答案数量与题型不符', 'ambiguous-option': '存在同名选项，无法唯一确定答案', 'unmatched-option': '参考答案与当前选项不符' };
+                const outcome = matched.matched && apply ? await applyAnswerAsync(question, answer, { unsafeWindow, answerFormat }) : { ...matched, applied: false };
+                results.push({ id: question.id, hit: successful, matched: outcome.matched, answer, answer_format: answerFormat, applied: outcome.applied, reason: outcome.reason || '', fatal: response?.fatal === true, analysis, metadata: response?.metadata ? { ...response.metadata } : {} });
+                const progressStatus = successful && outcome.matched && (!apply || outcome.applied) ? (isAi ? 'ai' : 'bank') : 'miss';
+                onQuestionProgress?.({ index: qIndex, total: questions.length, id: question.id, status: progressStatus, title: question.title, options: question.options, answer, analysis, source: isAi ? 'AI' : successful ? '题库' : '未命中', element: question.element });
+                const reasons = { 'empty-answer': '参考答案为空', 'blank-count': '参考答案数量与填空数量不符', 'unsupported-type': '暂不支持此题型', 'answer-count': '参考答案数量与题型不符', 'ambiguous-option': '存在同名选项，无法唯一确定答案', 'unmatched-option': '参考答案与当前选项不符', 'unavailable-editor': '当前题目编辑器暂未就绪' };
                 const failureMessage = !successful ? response?.msg || '题库未返回参考答案' : '题库已命中，' + (reasons[outcome.reason] || '尚未确认填写') + '，请人工核对。';
-                const answerKind = response?.metadata?.is_ai === true || response?.msg === 'ai' ? 'AI 参考答案' : '参考答案';
-                const aiNotice = answerKind === 'AI 参考答案' ? '请核实 AI 参考结果。' : '';
+                const answerKind = isAi ? 'AI 参考答案' : '参考答案';
+                const aiNotice = isAi ? '请核实 AI 参考结果。' : '';
                 if (successful && !outcome.applied && apply) log('题目 ' + question.id + ' 的' + (answerFormat === 'letters' ? '上游选项' : answerKind) + '：' + String(answer), 'info');
                 if (successful && !outcome.matched && question.choices.length) {
                     log('题目 ' + question.id + ' 的当前选项：' + question.choices.map((choice, index) => (choice.letter || String.fromCharCode(65 + index)) + ' ' + choice.text.slice(0, 1000)).join('；'), 'warn');
@@ -116,6 +150,7 @@ function createQuestionWorkflow({ bank, settings, transport, unsafeWindow, onLog
                 queryFailures++;
                 queryDelay = Math.min(60000, 5000 * 2 ** (queryFailures - 1));
                 results.push({ id: question.id, matched: false, answer: '', applied: false, reason: 'search-failed' });
+                onQuestionProgress?.({ index: qIndex, total: questions.length, id: question.id, status: 'miss', title: question.title, options: question.options, answer: '', analysis: '', source: '查询失败', element: question.element });
                 log('题目 ' + question.id + ' 查询失败。', 'warn');
             } finally {
                 try { if (!signal?.aborted) await waitForResult(bank.refreshBalance?.(), signal); } catch (_) { /* A free balance failure does not invalidate an answer. */ }
@@ -142,5 +177,5 @@ function createQuestionWorkflow({ bank, settings, transport, unsafeWindow, onLog
     };
 }
 
-module.exports = { createQuestionWorkflow, readQuestions, applyAnswer, collectQuestions };
+module.exports = { createQuestionWorkflow, readQuestions, applyAnswer, applyAnswerAsync, collectQuestions };
 

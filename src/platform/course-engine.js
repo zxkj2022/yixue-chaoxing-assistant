@@ -8,6 +8,7 @@ const { runClassReplay, runLive } = require('../tasks/live');
 const { runWork } = require('../tasks/work');
 const { discoverEngineChapters, discoverNonJobChapters } = require('../tasks/discovery');
 const { completedFlag, completedWork, createWorkStatusReader } = require('./work-state');
+const { isCourseEnded } = require('../core/keep-alive');
 
 const CARD_PAGE_LIMIT = 200, EMPTY_PAGE_LIMIT = 10;
 const RECONCILE_INTERVAL = 30000;
@@ -15,6 +16,7 @@ let nextRunId = 0;
 const outcomes = ['confirmed', 'skipped', 'failed'];
 const registrations = new Map([
     ['video', { setting: 'doVideo', execute: runVideo }],
+    ['audio', { setting: 'doVideo', execute: runVideo }],
     ['live', { setting: 'doLive', execute: runLive }],
     ['chaoxingClass', { setting: 'doLive', execute: runClassReplay }],
     ['workid', { setting: 'doWork', execute: runWork }],
@@ -26,7 +28,7 @@ function taskIdentity(task) {
     return id ? task.type + ':' + (task.type === 'workid' ? String(id).replace(/^work-/, '') : String(id)) : '';
 }
 
-function createCourseRunner({ context, transport, settings, bank, questions, emit = () => {}, wait = delay, now = Date.now, prepareVideoSession }) {
+function createCourseRunner({ context, transport, settings, bank, questions, emit = () => {}, wait = delay, now = Date.now, prepareVideoSession, recordStudyMinutes, daemonRequest }) {
     let running = false, currentCheck = null, refreshFlight = null;
     const log = (message, tone = 'info', key) => emit({ type: 'log', message, tone, ...(key ? { key } : {}) });
     const progress = percent => emit({ type: 'progress', percent });
@@ -111,8 +113,15 @@ function createCourseRunner({ context, transport, settings, bank, questions, emi
         try {
             checkSignal();
             if (challenge) for (const key of ['doVideo', 'doDocument', 'doWork', 'doLive']) settings.set(key, true);
-            let catalog;
-            try { catalog = parseCatalog(await requestText('/mycourse/studentstudycourselist', { courseId: context.courseId, clazzid: context.classId, cpi: context.cpi, mooc2: 1 })); }
+            let catalog, catalogHtml = '';
+            try {
+                catalogHtml = await requestText('/mycourse/studentstudycourselist', { courseId: context.courseId, clazzid: context.classId, cpi: context.cpi, mooc2: 1 });
+                catalog = parseCatalog(catalogHtml);
+                if (isCourseEnded(catalogHtml)) {
+                    log('检测到该课程已开启结课或已结课，平台可能拒绝记录新进度，请注意核对。', 'warning');
+                    emit({ type: 'courseEnded', ended: true });
+                }
+            }
             catch (error) {
                 if (signal?.aborted) checkSignal();
                 throw Object.assign(new Error('课程目录读取失败' + (error.retryable === false ? '：' : '，可重试：') + error.message, { cause: error }), { status: error.status, endpoint: error.endpoint, retryable: error.retryable, sessionExpired: error.sessionExpired });
@@ -250,8 +259,13 @@ function createCourseRunner({ context, transport, settings, bank, questions, emi
                     queue.unshift(...tasks, { kind: 'cards', chapter, page: item.page + 1, empty });
                     continue;
                 }
-                const task = item.task?.property?.module === 'insertbook' ? { ...item.task, type: 'book' } : item.task;
-                const name = (task?.property?.module === 'insertbook' && task.property.bookname) || task?.property?.name || task?.property?.title || task?.type || '未知任务';
+                const moduleName = String(item.task?.property?.module || '');
+                const normalizedType = moduleName === 'insertbook' ? 'book'
+                    : moduleName === 'insertaudio' ? 'audio'
+                    : moduleName === 'insertread' ? 'read'
+                    : item.task?.type;
+                const task = normalizedType && normalizedType !== item.task?.type ? { ...item.task, type: normalizedType } : item.task;
+                const name = (moduleName === 'insertbook' && task.property.bookname) || task?.property?.name || task?.property?.title || task?.type || '未知任务';
                 const required = Boolean(task?.job || (task?.type === 'workid' && settings.get('doNoMission', false)));
                 const workKey = required && task?.type === 'workid' ? taskIdentity(task) : '';
                 if (workKey && chapter.outcomes.some(outcome => outcome.required && taskIdentity(outcome.task) === workKey)) continue;
@@ -270,10 +284,10 @@ function createCourseRunner({ context, transport, settings, bank, questions, emi
                     else if ((!task.job && !nonJobWork) || !registration || !settings.get(registration.setting, true)) { log('已跳过任务：' + name, 'skipped', key); result = 'skipped'; }
                     else {
                         checkStatus = ['workid', 'live', 'chaoxingClass'].includes(task.type);
-                        if (task.type !== 'video') remaining(null);
+                        if (!['video', 'audio'].includes(task.type)) remaining(null);
                         result = await registration.execute(task, { context, chapter, defaults: item.defaults, settings, bank, questions, signal, wait: waitForTask, requestText, requestJSON, parseJSON, retry,
                             log: (message, tone, channel) => log(message, tone, channel === 'status' ? key : undefined),
-                            progress, remaining, name, nonJob: nonJobWork, verifyCompletion: options => verifyCompletion(item, options), prepareVideoSession });
+                            progress, remaining, name, nonJob: nonJobWork, verifyCompletion: options => verifyCompletion(item, options), prepareVideoSession, recordStudyMinutes, daemonRequest });
                         if (!outcomes.includes(result)) throw new Error('任务处理结果无效');
                     }
                 } catch (error) { checkSignal(); if (error.stopCourse === true) throw error; result = 'failed'; log(name + '：' + error.message, 'danger', key); }

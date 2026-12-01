@@ -7,9 +7,86 @@ const reviewModules = ['core/question-bank.js', 'core/collection.js', 'core/tran
 const fontModules = ['questions/font-path.js', 'questions/font-glyphs.js'];
 const assetModules = [...fontModules, 'ui/logo-fallback.js'];
 
+function loadOptionalBabel() {
+    try {
+        const runtimeRoot = path.dirname(require.resolve((process.env.PLAYWRIGHT_MODULE || 'playwright') + '/package.json'));
+        return require(path.join(runtimeRoot, 'lib/transform/babelBundle.js'));
+    } catch (_) {
+        return null;
+    }
+}
+
+// Zero-dependency lexical line wrapper for minified vendored modules (e.g. font-path.js)
+// so builds never depend on Playwright's private babelBundle and stay <= 1000 chars/line.
+function wrapJavaScriptLines(source, maxLine = 160) {
+    let out = '';
+    let lineLen = 0;
+    let state = 'code'; // code | sq | dq | tpl | line | block | regex
+    let inCharClass = false;
+    let lastNonSpace = '';
+    for (let i = 0; i < source.length; i++) {
+        const ch = source[i];
+        const next = source[i + 1] || '';
+        if (state === 'line') {
+            out += ch;
+            lineLen = ch === '\n' ? 0 : lineLen + 1;
+            if (ch === '\n') state = 'code';
+            continue;
+        }
+        if (state === 'block') {
+            out += ch;
+            lineLen = ch === '\n' ? 0 : lineLen + 1;
+            if (ch === '*' && next === '/') {
+                out += '/'; i++; lineLen++; state = 'code';
+            }
+            continue;
+        }
+        if (state === 'sq' || state === 'dq' || state === 'tpl') {
+            out += ch;
+            lineLen = ch === '\n' ? 0 : lineLen + 1;
+            if (ch === '\\' && next) {
+                out += next; i++; lineLen = next === '\n' ? 0 : lineLen + 1;
+                continue;
+            }
+            if ((state === 'sq' && ch === "'") || (state === 'dq' && ch === '"') || (state === 'tpl' && ch === '`')) {
+                state = 'code';
+                lastNonSpace = ch;
+            }
+            continue;
+        }
+        if (state === 'regex') {
+            out += ch;
+            lineLen++;
+            if (ch === '\\' && next) { out += next; i++; lineLen++; continue; }
+            if (ch === '[') inCharClass = true;
+            else if (ch === ']') inCharClass = false;
+            else if (ch === '/' && !inCharClass) { state = 'code'; lastNonSpace = '/'; }
+            continue;
+        }
+        if (ch === '/' && next === '/') { out += '//'; i++; lineLen += 2; state = 'line'; continue; }
+        if (ch === '/' && next === '*') { out += '/*'; i++; lineLen += 2; state = 'block'; continue; }
+        if (ch === "'") { out += ch; lineLen++; state = 'sq'; continue; }
+        if (ch === '"') { out += ch; lineLen++; state = 'dq'; continue; }
+        if (ch === '`') { out += ch; lineLen++; state = 'tpl'; continue; }
+        if (ch === '/' && (!lastNonSpace || '=([,:;!&|?{}+-*~^%<>'.includes(lastNonSpace))) {
+            out += ch; lineLen++; state = 'regex'; inCharClass = false; continue;
+        }
+        out += ch;
+        if (ch === '\n') { lineLen = 0; continue; }
+        lineLen++;
+        if (!/\s/.test(ch)) lastNonSpace = ch;
+        if (lineLen >= maxLine && (ch === ';' || ch === ',' || ch === '{')) {
+            out += '\n    ';
+            lineLen = 4;
+        }
+    }
+    return out;
+}
+
 function formatJavaScript(source, filename, compact) {
-    const runtimeRoot = path.dirname(require.resolve((process.env.PLAYWRIGHT_MODULE || 'playwright') + '/package.json'));
-    const { babelTransform, babelParse, traverse } = require(path.join(runtimeRoot, 'lib/transform/babelBundle.js'));
+    const babel = loadOptionalBabel();
+    if (!babel) return compact ? source : wrapJavaScriptLines(source);
+    const { babelTransform, babelParse, traverse } = babel;
     const output = babelTransform(source, filename, false, [], [[path.join(__dirname, 'compact-generator.cjs'), { compact }]]).code;
     if (compact) return output;
 

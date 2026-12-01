@@ -35,12 +35,18 @@ test('school node templates and VPN study paths cover additional campuses withou
             assert.equal(matches(url), false, url); assert.equal(isSupportedSite(url), false, url);
         }
     }
-    assert.ok(metadata.connect.includes('self'));
+    assert.ok(!metadata.connect.includes('self'));
+    for (const root of ['chaoxing.com', 'xueyinonline.com', 'zhihuishu.com', 'polymas.com', 'localhost']) {
+        assert.ok(metadata.connect.includes(root), root);
+    }
+    assert.equal(isSupportedSite('https://webvpn.campus.edu.cn/https/abcd-01.ef/exam-ans/exam/test/reVersionTestStartNew'), true);
+    assert.equal(isSupportedSite('https://webvpn.campus.edu.cn/https/abcd-01/work-ans/work/doHomeWorkNew'), true);
+    assert.equal(isSupportedSite('https://ai-course.polymas.com/resource/online/preview'), true);
 });
-test('VPN ports remain in generated control and request URLs', async () => {
+test('VPN ports remain in generated control and request URLs while external hosts stay unproxied', async () => {
     const { readCourseContext, consoleUrl } = require('../src/core/routes');
     const { createTransport } = require('../src/core/transport');
-    for (const prefix of ['/https/abcd', '/https/443/abcd', '/http/80/abcd']) {
+    for (const prefix of ['/https/abcd', '/https/443/abcd-1.2', '/http/80/abcd']) {
         const base = 'https://webvpn.campus.edu.cn';
         const context = readCourseContext(base + prefix + '/mooc-ans/mycourse/stu?courseid=101&classid=202');
         assert.equal(context.prefix, prefix);
@@ -49,7 +55,15 @@ test('VPN ports remain in generated control and request URLs', async () => {
         const transport = createTransport({ base, pageUrl: base + prefix + '/mycourse/studentstudy', send: details => { sent = details; queueMicrotask(() => details.onload({ status: 200, responseText: 'ok' })); } });
         await transport.request({ url: '/knowledge/cards' });
         assert.equal(new URL(sent.url).pathname, prefix + '/knowledge/cards');
+        assert.equal(new URL(sent.url).searchParams.has('enlink-vpn'), false);
+        await transport.request({ url: 'https://zhibo.chaoxing.com/saveTimePc' });
+        assert.equal(new URL(sent.url).origin, 'https://zhibo.chaoxing.com');
     }
+    // fanya / fy / xueyinonline / edu.cn 域名族校验
+    assert.equal(readCourseContext('https://qust.fanya.chaoxing.com/mycourse/stu?courseid=1', { serverHost: 'https://mooc1.chaoxing.com' }).origin, 'https://mooc1.chaoxing.com');
+    assert.equal(readCourseContext('https://abc.fy.chaoxing.com/mycourse/stu?courseid=1', { serverHost: 'https://mooc1-1.chaoxing.com' }).origin, 'https://mooc1-1.chaoxing.com');
+    assert.equal(readCourseContext('https://mooc2-ans.xueyinonline.com/mycourse/stu?courseid=1').origin, 'https://mooc1.xueyinonline.com');
+    assert.equal(readCourseContext('https://mooc2-ans.campus.edu.cn/mycourse/stu?courseid=1').origin, 'https://mooc1.campus.edu.cn');
 });
 test('the runtime independently checks protocols and exact hostname boundaries', () => {
     assert.equal(typeof isSupportedSite, 'function');

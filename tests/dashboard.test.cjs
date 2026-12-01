@@ -1,4 +1,5 @@
 'use strict';
+const { launchBrowser, BUILT_SCRIPT } = require('./helpers/browser.cjs');
 const { before, after, test } = require('node:test');
 const assert = require('node:assert/strict');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
@@ -6,7 +7,7 @@ const { bundle } = require('../scripts/build.cjs');
 const fs = require('node:fs');
 const testingBundle = bundle({ testing: true, compact: true });
 let browser;
-before(async () => { browser = await chromium.launch({ channel: 'chrome', headless: true }); });
+before(async () => { browser = await launchBrowser(chromium); });
 after(async () => { await browser?.close(); });
 const midday = '2026-11-09T12:00:00+08:00';
 async function fixture(t, width = 390, { fakeTimers = false } = {}) {
@@ -181,7 +182,8 @@ test('saving a speed validates the input and explains when it takes effect', asy
     assert.equal(await page.locator('#yixue-settings-saved').count(), 0);
     await page.locator('#yixue-video-speed').fill('1.25');
     await page.locator('#yixue-save-settings').click();
-    assert.equal(await page.getByText('2倍速以上可能会导致学习进度清零', { exact: true }).isVisible(), true);
+    assert.equal(await page.locator('#yixue-settings-saved').isVisible(), true);
+    assert.equal(await page.getByText('2倍速以上可能会导致学习进度清零', { exact: true }).count(), 0);
     await page.getByRole('button', { name: '确定', exact: true }).click();
     await page.locator('#yixue-video-speed').fill('1');
     await page.locator('#yixue-save-settings').click();
@@ -191,7 +193,7 @@ test('saving a speed validates the input and explains when it takes effect', asy
 test('the runtime badge switches from seconds to minutes to hours', async t => {
     const page = await fixture(t, 390, { fakeTimers: true });
     await page.clock.pauseAt('2026-11-09T12:01:00+08:00');
-    await page.evaluate(() => { window.runTask = () => new Promise(() => {}); document.querySelector('#yixue-run-course').click(); });
+    await page.evaluate(() => { window.runTask = () => new Promise(() => {}); (document.getElementById('yixue-ui-root')?.shadowRoot || document).querySelector('#yixue-run-course').click(); });
     const status = page.locator('.yixue-run-state');
     await page.clock.fastForward(59000);
     assert.equal(await status.innerText(), '运行中 · 59秒');
@@ -244,7 +246,7 @@ test('the actual app aborts an in-flight catalog request and restores its start 
         };
         window.menus = []; window.GM_registerMenuCommand = name => menus.push(name);
     });
-    await page.addScriptTag({ content: fs.readFileSync('易学·超星学习通助手.user.js', 'utf8') });
+    await page.addScriptTag({ content: fs.readFileSync(BUILT_SCRIPT, 'utf8') });
     await page.getByRole('button', { name: '开始运行', exact: true }).click();
     await page.waitForFunction(() => catalogRequests.length === 1);
     await page.getByRole('button', { name: '停止运行', exact: true }).click();

@@ -1,11 +1,12 @@
 'use strict';
+const { launchBrowser } = require('./helpers/browser.cjs');
 const { before, after, test } = require('node:test');
 const assert = require('node:assert/strict');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const { bundle } = require('../scripts/build.cjs');
 const metadata = require('../src/metadata.json');
 let browser, code;
-before(async () => { code = bundle({ testing: true, compact: true }); browser = await chromium.launch({ channel: 'chrome', headless: true }); });
+before(async () => { code = bundle({ testing: true, compact: true }); browser = await launchBrowser(chromium); });
 after(async () => { await browser?.close(); });
 async function install(frame, { captureFrames = false, apiToken = false } = {}) {
     await frame.evaluate(({ metadata, apiToken }) => {
@@ -48,13 +49,14 @@ async function fixture(t, { entry = false, frame = false, http = false } = {}) {
 
 test('HTTP course frames can claim an entry surface without crypto.randomUUID', async t => {
     const { target } = await fixture(t, { entry: true, frame: true, http: true });
+    await target.evaluate(() => { Object.defineProperty(crypto, 'randomUUID', { configurable: true, value: undefined }); });
     assert.equal(await target.evaluate(() => typeof crypto.randomUUID), 'undefined');
     await install(target);
     await target.locator('#yixue-entry').waitFor({ state: 'visible' });
     assert.deepEqual(await target.evaluate(() => bootErrors), []);
 });
 
-test('retained quiz pages are bounded without discarding answers awaiting review', async t => {
+test('retained quiz pages roll off the oldest frame instead of aborting the course', async t => {
     const { page } = await fixture(t); await install(page, { captureFrames: true });
     await page.locator('#yixue-run-course').click();
     await page.waitForFunction(() => Boolean(window.auditQuestions));
@@ -64,15 +66,18 @@ test('retained quiz pages are bounded without discarding answers awaiting review
             const quiz = await auditQuestions.openPage('/work/phone/work?workId=' + i, { signal });
             quiz.document.body.textContent = '待核对答案 ' + i; quiz.retain();
         }
-        let error;
-        try { await auditQuestions.openPage('/work/phone/work?workId=4', { signal }); }
-        catch (failure) { error = { message: failure.message, stopCourse: failure.stopCourse }; }
-        return { error, count: document.querySelectorAll('.yixue-chapter-question-view iframe').length, retained: Array.from(document.querySelectorAll('.yixue-chapter-question-view iframe')).map(frame => frame.contentDocument.body.textContent) };
+        let error = null;
+        try {
+            const quiz4 = await auditQuestions.openPage('/work/phone/work?workId=4', { signal });
+            quiz4.document.body.textContent = '待核对答案 3'; quiz4.retain();
+        } catch (failure) { error = { message: failure.message, stopCourse: failure.stopCourse }; }
+        const root = document.getElementById('yixue-ui-root')?.shadowRoot || document;
+        const frames = Array.from(root.querySelectorAll('.yixue-chapter-question-view iframe'));
+        return { error, count: frames.length, retained: frames.map(frame => frame.contentDocument.body.textContent) };
     });
+    assert.equal(result.error, null);
     assert.equal(result.count, 3);
-    assert.equal(result.error?.stopCourse, true);
-    assert.match(result.error.message, /核对/);
-    assert.deepEqual(result.retained, ['待核对答案 0', '待核对答案 1', '待核对答案 2']);
+    assert.deepEqual(result.retained, ['待核对答案 1', '待核对答案 2', '待核对答案 3']);
 });
 
 test('restoring an exam keeps existing answers and requires an explicit new query', async t => {
@@ -82,7 +87,7 @@ test('restoring an exam keeps existing answers and requires an explicit new quer
         document.body.innerHTML = '<div class="TiMu"><input name="answertype1" type="hidden" value="0"><h3 class="Zy_TItle">测试题</h3><label><input type="radio" name="q">甲</label><label><input type="radio" name="q">乙</label></div>';
     });
     await install(page, { apiToken: true });
-    await page.waitForFunction(() => document.querySelector('.yixue-question-summary')?.textContent.includes('已填 1'));
+    await page.waitForFunction(() => (document.getElementById('yixue-ui-root')?.shadowRoot || document).querySelector('.yixue-question-summary')?.textContent.includes('已填 1'));
     await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
     await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
     const resume = page.getByRole('button', { name: '查询当前页面', exact: true }); await resume.waitFor();
