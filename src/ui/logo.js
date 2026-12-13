@@ -1,2 +1,2 @@
 'use strict';
-module.exports = 'https://www.yxzs.love/assets/yixue-logo.png';
+module.exports = 'https://raw.githubusercontent.com/zxkj2022/yixue-chaoxing-assistant/main/assets/yixue-logo.png';

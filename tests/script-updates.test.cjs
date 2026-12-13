@@ -17,7 +17,7 @@ function fixture() {
 }
 
 test('release identifies the requested product, company, payment disclosure and reuse restrictions', () => {
-    assert.equal(metadata.name, '易学网课助手｜超星学习通·知到智慧树｜全能题库·章节任务辅助');
+    assert.equal(metadata.name, '超星学习通｜知到智慧树 免费网课助手 - 易学 网课助手｜自动答题｜免费搜题｜全能刷课｜海量题库');
     assert.equal(metadata.author, '三街网络');
     assert.ok(metadata.antifeature.some(value => /^payment\s/.test(value)));
     assert.equal(metadata.license, '禁止二开');

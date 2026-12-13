@@ -88,7 +88,9 @@ function setupPolymasPreviewBridge({ document, window } = {}) {
     };
 }
 
-function createZhihuishuStudy({ document, window = document.defaultView, settings = { get: (_key, fallback) => fallback }, store, solveExercise, signal, emit = () => {}, pollMs = 1000 } = {}) {
+const { detectZhihuishuCaptcha } = require('../core/attention-guard');
+
+function createZhihuishuStudy({ document, window = document.defaultView, settings = { get: (_key, fallback) => fallback }, store, solveExercise, signal, emit = () => {}, pollMs = 1000, attentionGuard } = {}) {
     if (!document || !window) throw new Error('缺少智慧树页面');
     let running = false, userPaused = false, status = 'idle', blocked = '', profile, current, media, source = '', pending, timer, observer, scheduled, playing = false, requestedRate;
     let lastSnapshot = '', lastNotice = '', generation = 0, solvingPopup = false, resumeTimer = null;
@@ -110,7 +112,12 @@ function createZhihuishuStudy({ document, window = document.defaultView, setting
         return mediaElement || node.getClientRects().length > 0;
     };
     // 仅真验证码阻塞停机；随堂弹题与提示遮罩由脚本自动处理
-    const captchaVisible = () => [...document.querySelectorAll('.yidun_popup,.yidun_modal,.geetest_panel,.geetest_holder')].some(node => visible(node));
+    const captchaHit = () => {
+        const direct = [...document.querySelectorAll('.yidun_popup,.yidun_modal,.geetest_panel,.geetest_holder')].some(node => visible(node));
+        if (direct) return { kind: 'captcha', reason: 'zhihuishu-captcha', label: '检测到平台人机验证码，请手动完成验证后继续。' };
+        return detectZhihuishuCaptcha(document, window);
+    };
+    const captchaVisible = () => Boolean(captchaHit());
     const exerciseDialog = () => [...document.querySelectorAll('#playTopic-dialog,.ai-test-question-wrapper,.ai-class-exercise-dialog')].find(node => visible(node)) || null;
     const dismissNoiseOverlays = () => {
         const selectors = [
@@ -367,16 +374,21 @@ function createZhihuishuStudy({ document, window = document.defaultView, setting
         const active = data.items.find(item => item.matches(profile.current));
         const changed = active && active !== current;
         if (active) current = active;
-        if (captchaVisible()) {
+        const hit = captchaHit();
+        if (hit) {
             blocked = 'captcha'; status = 'blocked'; pauseMedia();
-            notice('captcha', '检测到平台人机验证码，请手动完成验证后继续。'); publish(); return;
+            attentionGuard?.trigger?.(hit);
+            notice('captcha', hit.label || '检测到平台人机验证码，请手动完成验证后继续。'); publish(); return;
         }
         const popup = exerciseDialog();
         if (popup) {
             if (!solvingPopup) void solvePopupExercise(popup);
             return;
         }
-        if (blocked && blocked !== 'autoplay') { blocked = ''; status = userPaused ? 'paused' : 'waiting'; lastNotice = ''; }
+        if (blocked && blocked !== 'autoplay') {
+            if (blocked === 'captcha') attentionGuard?.resolve?.();
+            blocked = ''; status = userPaused ? 'paused' : 'waiting'; lastNotice = '';
+        }
         const next = findMedia();
         if (pending) {
             const sourceChanged = next && (next !== pending.previous || mediaSource(next) !== pending.source);

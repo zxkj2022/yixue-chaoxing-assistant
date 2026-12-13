@@ -46,6 +46,16 @@ function createQuestionWorkflow({ bank, settings, transport, unsafeWindow, answe
                 return { total: 0, answered: 0, accuracy: 0, results, stopped: true };
             }
         }
+        // 超星章节测验部分题型选项存在延迟渲染，发现客观题空选项时自动重读一次
+        if (!signal?.aborted && questions.some(question => ['single', 'multiple', 'judge'].includes(question.type) && !question.choices.length)) {
+            try { await wait(600, signal); }
+            catch (error) {
+                if (error?.name === 'AbortError') return { total: questions.length, answered: 0, accuracy: 0, results, stopped: true };
+                throw error;
+            }
+            const refreshed = readQuestions(document);
+            if (refreshed.length) questions = refreshed;
+        }
         if (signal?.aborted) return { total: questions.length, answered: 0, accuracy: 0, results, stopped: true };
         if (questions.some(question => question.encryptedFont)) {
             try {

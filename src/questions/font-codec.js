@@ -302,4 +302,24 @@ function decodeDocumentInPlace(document) {
     return decodedElements;
 }
 
-module.exports = { decodeFontCopy, decodeDocumentInPlace, prepareDocumentFonts };
+async function parseSafeFont(rawBytes) {
+    if (!rawBytes || rawBytes.length < 44) return null;
+    let bytes = rawBytes;
+    if (new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0) === 0x774f4646) {
+        bytes = await unpackWoffAsync(bytes);
+    }
+    if (!bytes || !validFont(bytes)) return null;
+    paths ||= require('./font-path.js');
+    return paths.parse(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength))[0] || null;
+}
+
+function glyphHash8(font, codePoint) {
+    if (!font) return '';
+    paths ||= require('./font-path.js');
+    const glyph = paths.codeToGlyph(font, codePoint);
+    if (!glyph) return '';
+    const outline = paths.glyphToPath(font, glyph);
+    return md5(JSON.stringify(outline)).slice(24);
+}
+
+module.exports = { decodeFontCopy, decodeDocumentInPlace, prepareDocumentFonts, parseSafeFont, glyphHash8 };

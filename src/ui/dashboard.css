@@ -269,6 +269,24 @@
     .yixue-log-clear, .yixue-log-follow { min-height: 40px; display: flex; align-items: center; }
     .yixue-card-heading { flex-wrap: wrap; }
 }
+.yixue-attention-banner { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:12px 14px; border-radius:14px; border:1px solid #f59e0b; background:#fffbeb; color:#92400e; font-size:13px; margin-bottom:14px; }
+.yixue-attention-banner[hidden] { display:none; }
+.yixue-attention-banner button { flex:0 0 auto; padding:6px 12px; border:0; border-radius:9px; background:#d97706; color:#fff; font:inherit; font-size:12px; font-weight:600; cursor:pointer; }
+.yixue-queue-card { order: 4; }
+.yixue-queue-actions { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:10px; }
+.yixue-queue-actions .btn { flex:1 1 92px; min-height:36px; font-size:12.5px; padding:6px 10px; }
+.yixue-queue-list { display:flex; flex-direction:column; gap:6px; max-height:220px; overflow:auto; }
+.yixue-queue-item { display:flex; align-items:center; gap:8px; padding:8px 10px; border:1px solid var(--line, #e6ecf4); border-radius:11px; background:#f8fafd; font-size:12.5px; }
+.yixue-queue-item[data-status="running"] { border-color:#0873df; background:#edf5ff; }
+.yixue-queue-item[data-status="done"] { opacity:.78; }
+.yixue-queue-name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:550; }
+.yixue-queue-badge { flex:0 0 auto; font-size:11px; padding:2px 7px; border-radius:999px; background:#e7edf6; color:#4b5563; }
+.yixue-queue-item[data-status="running"] .yixue-queue-badge { background:#0873df; color:#fff; }
+.yixue-queue-item[data-status="done"] .yixue-queue-badge { background:#10b981; color:#fff; }
+.yixue-queue-item[data-status="failed"] .yixue-queue-badge { background:#ef4444; color:#fff; }
+.yixue-queue-ops { display:flex; gap:4px; flex:0 0 auto; }
+.yixue-queue-op { border:1px solid #dce4f0; background:#fff; color:#475569; border-radius:7px; padding:2px 6px; font-size:11px; cursor:pointer; }
+.yixue-queue-empty { margin:4px 0 0; font-size:12px; color:#6b7788; }
 @media (prefers-reduced-motion: reduce) {
     .yixue-dashboard *, .yixue-dashboard *::before, .yixue-dashboard *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
 }

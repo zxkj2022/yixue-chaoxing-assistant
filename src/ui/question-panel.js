@@ -9,7 +9,7 @@ function maskToken(token) {
     return token.length > 12 ? `${token.slice(0, 6)}••••${token.slice(-4)}` : '••••••••';
 }
 
-function createQuestionPanel(context, { title = '题目助手', onConnect, onRefresh, onAiToggle, onAutoNextToggle, onPause, showAutoNext = false, hideAccount = false }) {
+function createQuestionPanel(context, { title = '题目助手', onConnect, onRefresh, onAiToggle, onAutoNextToggle, onClipboardToggle, onPause, showAutoNext = false, showClipboard = false, hideAccount = false }) {
     const { document, window, root, bank, settings, answerCache, logoUrl, connect } = context;
     const panel = element(document, 'aside', { id: 'yixue-question-panel', className: 'yixue-question-panel', 'aria-label': title, 'data-yixue-course-ui': 'true' });
     const titleText = element(document, 'strong', { text: title });
@@ -52,6 +52,12 @@ function createQuestionPanel(context, { title = '题目助手', onConnect, onRef
         autoNextToggle.setAttribute('aria-checked', String(enabled));
         onAutoNextToggle?.(enabled);
     }, { className: 'yixue-panel-button yixue-ai-toggle', role: 'switch', 'aria-checked': String(settings.get('autoNextQuestion', true) === true) }) : null;
+    const clipboardToggle = (showClipboard || typeof onClipboardToggle === 'function') ? button(document, '允许复制', () => {
+        const enabled = clipboardToggle.getAttribute('aria-checked') !== 'true';
+        settings.set('unlockClipboard', enabled);
+        clipboardToggle.setAttribute('aria-checked', String(enabled));
+        onClipboardToggle?.(enabled);
+    }, { className: 'yixue-panel-button yixue-ai-toggle', role: 'switch', 'aria-checked': String(settings.get('unlockClipboard', true) === true) }) : null;
 
     let paused = false;
     let destroyed = false;
@@ -143,8 +149,19 @@ function createQuestionPanel(context, { title = '题目助手', onConnect, onRef
         recordWrap.append(filters, recordList);
     }
 
+    const attentionBanner = element(document, 'div', { className: 'yixue-attention-banner', role: 'alert', hidden: true });
+    const attentionText = element(document, 'span', {});
+    let attentionResolver = null;
+    const attentionButton = button(document, '已处理，继续', () => {
+        const resolve = attentionResolver;
+        attentionResolver = null;
+        attentionBanner.hidden = true;
+        resolve?.();
+    }, {});
+    attentionBanner.append(attentionText, attentionButton);
+
     const primaryActions = element(document, 'div', { className: 'yixue-question-actions' }, hideAccount ? [pause] : [connectButton, refresh]);
-    const secondaryActions = hideAccount ? null : element(document, 'div', { className: 'yixue-question-actions' }, [aiToggle, autoNextToggle, pause].filter(Boolean));
+    const secondaryActions = hideAccount ? null : element(document, 'div', { className: 'yixue-question-actions' }, [aiToggle, autoNextToggle, clipboardToggle, pause].filter(Boolean));
     const productInfo = createProductInfo(context, { compact: true });
 
     let tabsBar = null;
@@ -162,9 +179,9 @@ function createQuestionPanel(context, { title = '题目助手', onConnect, onRef
 
     livePane.append(matrix, detail, summary, logs);
     if (hideAccount) {
-        body.append(primaryActions, livePane, productInfo.element);
+        body.append(attentionBanner, primaryActions, livePane, productInfo.element);
     } else {
-        body.append(token, membership.element, balance, usageLine, primaryActions, secondaryActions, tabsBar, livePane, recordWrap, productInfo.element);
+        body.append(...[attentionBanner, token, membership.element, balance, usageLine, primaryActions, secondaryActions, tabsBar, livePane, recordWrap, productInfo.element].filter(Boolean));
     }
     panel.append(header, body);
     root.append(panel);
@@ -216,6 +233,17 @@ function createQuestionPanel(context, { title = '题目助手', onConnect, onRef
         bodyElement: body,
         actionsElement: primaryActions,
         setQuestionState,
+        setAttention(hit, onResolve) {
+            if (!hit) {
+                attentionResolver = null;
+                attentionBanner.hidden = true;
+                return;
+            }
+            attentionResolver = typeof onResolve === 'function' ? onResolve : null;
+            attentionText.textContent = hit.label || '检测到需要人工处理的验证弹窗，请完成后继续。';
+            attentionButton.hidden = !attentionResolver;
+            attentionBanner.hidden = false;
+        },
         log: (message, tone) => appendLog(document, logs, message, tone),
         setSummary(stats = {}) {
             const labels = { total: '共', completed: '完成', answered: '已填', matched: '命中', skipped: '跳过', failed: '失败' };

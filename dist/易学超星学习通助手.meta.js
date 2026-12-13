@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name          易学网课助手｜超星学习通·知到智慧树｜全能题库·章节任务辅助
+// @name          超星学习通｜知到智慧树 免费网课助手 - 易学 网课助手｜自动答题｜免费搜题｜全能刷课｜海量题库
 // @namespace     易学团队
-// @version       1.2.0
-// @description   🏆【易学·超星学习通助手】🚀 支持超星学习通、兼容知到智慧树！【📚题库 + 🤖AI双引擎】支持单选、多选、判断、填空题智能查询与辅助填写，题库匹配结合AI参考答案，轻松应对学习难题！【⚡智能课程辅助】视频倍速播放、自动切换章节任务、文档图书任务辅助、章节测验自动填写；兼容的作业与考试页面支持智能查题、辅助填写及自动切换下一题！【🎯便捷操作】可视化控制台、实时运行日志、悬浮窗控制、任务自由开关！一键安装，简单易用，脚本本体免费，持续维护优化！
+// @version       1.2.1
+// @description   超星学习通、知到智慧树免费网课助手（刷课脚本）：自动刷课、自动答题、视频倍速、多课队列连刷、人脸/验证码智能提醒、解除复制粘贴限制，题库 + AI 双引擎支持免费搜题与智能填答。同时支持雨课堂、中国大学MOOC、智慧职教、学堂在线、U校园、WE Learn、青书学堂、出头科技、国家开放大学、安全微伴、优学院（ulearning.cn）、酷学院（coolcollege.cn）、网梯（webtrn.cn）、蓝墨云班课、景德镇艺术职业学院（o-learn.cn）、绎通云、山东专技、西财在线、成都职业培训网络学院、华医网（91huayi.com）、举名教育（jumingedu.com）、河南继续医学教育（henanyixue.com）｜超星字体加密解析｜严格域名白名单零外部依赖
 // @author        三街网络
 // @copyright     2026 三街网络，保留所有权利
 // @antifeature   payment 脚本本身免费使用，题库查询及 AI 服务可能收费，具体以题库积分或会员套餐规则为准；可关闭答题功能。
@@ -10,14 +10,39 @@
 // @homepageURL   https://www.yxzs.love/
 // @updateURL     https://yixue.zy1314520.eu.org/yixue.meta.js
 // @downloadURL   https://yixue.zy1314520.eu.org/yixue.user.js
-// @icon          https://www.yxzs.love/assets/yixue-logo.png?v=20261028
-// @icon64        https://www.yxzs.love/assets/yixue-logo.png?v=20261028
+// @icon          https://raw.githubusercontent.com/zxkj2022/yixue-chaoxing-assistant/main/assets/yixue-logo.png
+// @icon64        https://raw.githubusercontent.com/zxkj2022/yixue-chaoxing-assistant/main/assets/yixue-logo.png
 // @run-at        document-end
 // @storageName   易学团队
 // @match         *://*.chaoxing.com/*
 // @match         *://*.zhihuishu.com/*
 // @match         *://*.xueyinonline.com/*
 // @match         *://*.polymas.com/*
+// @match         *://*.yuketang.cn/*
+// @match         *://*.icourse163.org/*
+// @match         *://*.icve.com.cn/*
+// @match         *://*.xuetangx.com/*
+// @match         *://*.unipus.cn/*
+// @match         *://welearn.sflep.com/*
+// @match         *://centercourseware.sflep.com/*
+// @match         *://*.qingshuxuetang.com/*
+// @match         *://*.superchutou.com/*
+// @match         *://*.ouchn.cn/*
+// @match         *://*.ouchn.edu.cn/*
+// @match         *://weiban.mycourse.cn/*
+// @match         *://mcwk.mycourse.cn/*
+// @match         *://*.ulearning.cn/*
+// @match         *://*.coolcollege.cn/*
+// @match         *://*.webtrn.cn/*
+// @match         *://*.mosoteach.cn/*
+// @match         *://*.o-learn.cn/*
+// @match         *://*.ytccr.com/*
+// @match         *://*.treewises.com/*
+// @match         *://*.swufe-online.com/*
+// @match         *://*.wlxy.org.cn/*
+// @match         *://*.91huayi.com/*
+// @match         *://*.jumingedu.com/*
+// @match         *://*.henanyixue.com/*
 // @match         *://mooc.s.ecust.edu.cn/*
 // @match         *://mooc1.cqrspx.cn/*
 // @match         *://mooc1.cugbonline.cn/*
@@ -61,11 +86,36 @@
 // @grant         GM_info
 // @grant         GM_getValue
 // @grant         GM_setValue
+// @grant         GM_addValueChangeListener
+// @grant         GM_removeValueChangeListener
 // @grant         GM_registerMenuCommand
 // @connect       chaoxing.com
 // @connect       xueyinonline.com
 // @connect       zhihuishu.com
 // @connect       polymas.com
+// @connect       yuketang.cn
+// @connect       icourse163.org
+// @connect       icve.com.cn
+// @connect       xuetangx.com
+// @connect       unipus.cn
+// @connect       sflep.com
+// @connect       qingshuxuetang.com
+// @connect       superchutou.com
+// @connect       ouchn.cn
+// @connect       ouchn.edu.cn
+// @connect       mycourse.cn
+// @connect       ulearning.cn
+// @connect       coolcollege.cn
+// @connect       webtrn.cn
+// @connect       mosoteach.cn
+// @connect       o-learn.cn
+// @connect       ytccr.com
+// @connect       treewises.com
+// @connect       swufe-online.com
+// @connect       wlxy.org.cn
+// @connect       91huayi.com
+// @connect       jumingedu.com
+// @connect       henanyixue.com
 // @connect       api.sanzwk.com
 // @connect       tk.sanzwk.com
 // @connect       yixue.zy1314520.eu.org

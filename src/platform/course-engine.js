@@ -71,9 +71,12 @@ function createCourseRunner({ context, transport, settings, bank, questions, emi
             try { response = await transport.request({ method, url: url.href, headers }, { signal }); }
             catch (error) { throw inspectError(error); }
             if (response.status < 200 || response.status >= 300) throw inspectError(createHttpError(response, url.href));
-            if (/^\s*</.test(response.responseText || '') && /验证码|人机验证|访问验证|captcha/i.test(response.responseText)) {
+            if (/^\s*</.test(response.responseText || '') && /验证码|人机验证|访问验证|captcha|采集人脸|人脸识别验证|人脸认证|活体检测|faceverify/i.test(response.responseText)) {
                 const endpoint = createHttpError(response, url.href).endpoint;
-                throw inspectError(Object.assign(new Error('学习通返回验证页面，已停止任务，请在课程页完成验证后重试。（HTTP ' + response.status + '；接口：' + endpoint + '）'), { status: response.status, endpoint, retryable: false, code: 'VERIFICATION_REQUIRED' }));
+                const face = /采集人脸|人脸识别验证|人脸认证|活体检测|faceverify/i.test(response.responseText);
+                const label = face ? '学习通返回人脸识别验证页面，已停止任务，请在手机学习通完成人脸验证后重试。' : '学习通返回验证页面，已停止任务，请在课程页完成验证后重试。';
+                emit({ type: 'attention', kind: face ? 'face' : 'captcha', reason: face ? 'chaoxing-face-http' : 'chaoxing-captcha-http', label });
+                throw inspectError(Object.assign(new Error(label + '（HTTP ' + response.status + '；接口：' + endpoint + '）'), { status: response.status, endpoint, retryable: false, code: 'VERIFICATION_REQUIRED', attentionKind: face ? 'face' : 'captcha' }));
             }
             return response;
         };
@@ -83,12 +86,13 @@ function createCourseRunner({ context, transport, settings, bank, questions, emi
             try { return JSON.parse(response.responseText); }
             catch {
                 const text = String(response.responseText || '');
-                const verification = /验证码|人机验证|访问验证|captcha/i.test(text);
+                const verification = /验证码|人机验证|访问验证|captcha|采集人脸|人脸识别验证|人脸认证|活体检测|faceverify/i.test(text);
                 const html = /^\s*</.test(text);
                 const endpoint = createHttpError(response, new URL(path, context.origin).href).endpoint;
                 const message = verification ? '学习通返回验证页面，请在课程页完成验证后重试'
                     : html ? '学习通返回网页内容，接口没有返回 JSON，请在课程页核对登录及任务状态'
                     : '平台响应不是有效 JSON';
+                if (verification) emit({ type: 'attention', kind: /人脸|faceverify/i.test(text) ? 'face' : 'captcha', reason: 'chaoxing-verify-json', label: message });
                 throw Object.assign(new Error(message + '（HTTP ' + response.status + '；接口：' + endpoint + '）'), {
                     status: response.status, endpoint, retryable: !verification && !html,
                     code: verification ? 'VERIFICATION_REQUIRED' : html ? 'UNEXPECTED_HTML' : 'INVALID_JSON',

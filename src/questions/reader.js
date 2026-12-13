@@ -5,7 +5,7 @@ const { readCollectedAnswer, hasReviewEvidence } = require('./collection-answer.
 const { decodeFontCopy } = require('./font-codec.js');
 
 const ROOT_SELECTOR = '.TiMu, .noSplitBx, .Py-mian1, .questionLi, [data-question-id], .question-item';
-const TITLE_SELECTOR = '.fontLabel, .Zy_TItle, .mark_name, .Py-m1-title, .question-title, .question-stem, .stem';
+const TITLE_SELECTOR = '.fontLabel, .Zy_TItle, .newZy_TItle, .mark_name, .Py-m1-title, .question-title, .question-stem, .stem';
 const OMIT_SELECTOR = 'script,style,noscript,input,textarea,select,button,[hidden],.answer,.analysis,.answer-analysis,.Py_answer,.mark_answer,.rightAnswer,.correctAnswer,.right-answer,.correct-answer,.grading-result,.mark_btn,.markBtn,.signBtn,.mark_sign,.sign_btn,.question-mark,.mark_flag,.mark_icon,.markTip';
 function isHiddenNoise(node) {
     if (!node || node.nodeType !== 1) return false;
@@ -61,7 +61,7 @@ function questionRoots(document) {
     const hasContent = node => {
         const profile = profileFor(node);
         return Boolean((profile && node.querySelector(profile.options)) || node.matches('.questionLi') ||
-            node.querySelector('input[type="radio"],input[type="checkbox"],textarea,input[type="text"],[contenteditable="true"],.edui-editor,.judgeoption,.answerBg,.answer-item,.question-option,.selectBox,.answer_p,.answerList li,.stem_answer,li[qid],.mark_answer,.Py_answer'));
+            node.querySelector('input[type="radio"],input[type="checkbox"],textarea,input[type="text"],[contenteditable="true"],.edui-editor,.judgeoption,.answerBg,.answer-item,.question-option,.selectBox,.answer_p,.answerList li,.stem_answer,li[qid],.mark_answer,.Py_answer,.B-answerCon label'));
     };
     const identified = node => node.tagName !== 'FORM' && (node.dataset.questionId ||
         (node.matches('.questionLi') && (node.getAttribute('data') || node.querySelector('.questionId')?.value)) || questionTypeIds(node).size === 1);
@@ -88,15 +88,46 @@ function exerciseStem(element, profile) {
     return copy;
 }
 
+function decodeFormulaData(raw) {
+    if (!raw) return '';
+    let value = String(raw).trim();
+    try { value = decodeURIComponent(value); } catch (_) {}
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+        try { const parsed = JSON.parse(value); if (typeof parsed === 'string') value = parsed; } catch (_) {}
+    }
+    return value.replace(/^\\\[\{([\s\S]+)\}\\\]$/, '$1').replace(/^\\\[([\s\S]+)\\\]$/, '$1').trim();
+}
+
 function formulaText(element) {
-    return element.getAttribute('data-latex') || element.getAttribute('data-formula') || element.getAttribute('alttext') ||
+    const direct = element.getAttribute?.('data-latex') || element.getAttribute?.('data-formula') || element.getAttribute?.('alttext') ||
         element.querySelector?.('annotation[encoding="application/x-tex"]')?.textContent || '';
+    if (direct) return direct;
+    if (element.matches?.('img.ans-latex-moudle[data],img.ans-edrawmath-moudle[data],[class*="latex"][data]')) {
+        return decodeFormulaData(element.getAttribute('data'));
+    }
+    return '';
+}
+
+function isTinyDecorativeImage(element) {
+    if (element?.tagName !== 'IMG') return false;
+    const width = Number(element.getAttribute?.('width') || element.naturalWidth || 0);
+    const height = Number(element.getAttribute?.('height') || element.naturalHeight || 0);
+    return width > 0 && height > 0 && width < 24 && height < 24;
+}
+
+function normalizeImageRawUrl(raw) {
+    let text = String(raw || '').trim();
+    // 修复超星公式/题干图片偶发重复拼接协议与域名（如 https://host/https://host/...）
+    const duplicated = text.match(/^https?:\/\/[^/]+\/(https?:\/\/.+)$/i);
+    if (duplicated) text = duplicated[1];
+    return text;
 }
 
 function resourceUrl(element) {
     try {
-        const raw = element.getAttribute('data-src') || element.getAttribute('_src') || element.getAttribute('src') || element.querySelector('source')?.getAttribute('src');
-        if (!raw) return '';
+        if (isTinyDecorativeImage(element)) return '';
+        const raw = normalizeImageRawUrl(element.getAttribute('data-src') || element.getAttribute('_src') || element.getAttribute('src') || element.querySelector('source')?.getAttribute('src'));
+        if (!raw || /^data:image\/(?:gif|svg\+xml);base64,/i.test(raw)) return '';
         const url = new URL(raw, element.ownerDocument.baseURI);
         if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return '';
         for (const key of [...url.searchParams.keys()]) if (/token|auth|cookie|session|password/i.test(key)) url.searchParams.delete(key);
@@ -284,10 +315,85 @@ function readAssets(root) {
     return assets;
 }
 
+function readSharedOptionQuestions(element, parentIndex) {
+    if (!element?.querySelectorAll) return null;
+    const dataAttr = String(element.getAttribute?.('data') || '').trim();
+    const headerEl = element.querySelector('.newZy_TItle, .Zy_TItle, .mark_name, .type_tit');
+    const headerText = visibleText(headerEl);
+    if (!(dataAttr === '20' || /共用选项题/.test(headerText))) return null;
+    const areas = Array.from(element.querySelectorAll('.B-answer-ct')).filter(area => {
+        const container = area.querySelector('.B-answerCon');
+        return Boolean(container && container.querySelectorAll('label').length >= 2);
+    });
+    if (!areas.length) return null;
+    const sharedItems = Array.from(element.querySelectorAll('.mark_letter li'));
+    const sharedPool = [];
+    sharedItems.forEach((li, idx) => {
+        const letter = String.fromCharCode(65 + idx);
+        const raw = stripOptionLabel(visibleText(li));
+        sharedPool.push({ letter, text: raw || letter, contentElement: li });
+    });
+    if (sharedPool.length < 2) {
+        sharedPool.length = 0;
+        Array.from(areas[0].querySelectorAll('.B-answerCon label')).forEach((label, idx) => {
+            const span = label.querySelector('.num_option, span');
+            const letter = String(span?.getAttribute('data') || span?.textContent || String.fromCharCode(65 + idx)).trim().toUpperCase();
+            sharedPool.push({ letter, text: letter, contentElement: label });
+        });
+    }
+    if (sharedPool.length < 2) return null;
+    const parentId = element.dataset?.questionId || element.getAttribute?.('data') || element.querySelector('.questionId')?.value || element.id || String(parentIndex + 1);
+    const parentDirections = cleanTitle(visibleText(element.querySelector('.Zy_TItle') || headerEl));
+    const sharedEncrypted = sharedPool.some(item => hasEncryptedFont(item.contentElement));
+    return areas.flatMap((area, areaIdx) => {
+        const container = area.querySelector('.B-answerCon');
+        const labels = container ? Array.from(container.querySelectorAll('label')) : [];
+        if (labels.length < 2) return [];
+        const choices = [];
+        sharedPool.forEach((item, optIdx) => {
+            const label = labels[optIdx];
+            if (!label) return;
+            const input = label.querySelector('input[type="radio"],input[type="checkbox"]');
+            choices.push({ index: optIdx, letter: item.letter, text: item.text, element: label, contentElement: item.contentElement, input });
+        });
+        if (choices.length < 2) return [];
+        const subTitleEl = area.querySelector('.B-tit');
+        const subTitle = cleanTitle(visibleText(subTitleEl)) || `${parentDirections} (${areaIdx + 1})`.trim();
+        const encryptedFont = sharedEncrypted || hasEncryptedFont(subTitleEl);
+        const assets = [];
+        const assetKeys = new Set();
+        for (const node of [subTitleEl, ...sharedPool.map(item => item.contentElement)].filter(Boolean)) {
+            for (const asset of readAssets(node)) {
+                const key = JSON.stringify(asset);
+                if (!assetKeys.has(key)) { assets.push(asset); assetKeys.add(key); }
+            }
+        }
+        return [{
+            id: `${parentId}-sub-${areaIdx + 1}`,
+            nativeId: parentId,
+            title: subTitle,
+            context: parentDirections.slice(0, 800),
+            type: 'single',
+            options: choices.map(item => item.text),
+            choices,
+            fields: [],
+            matchingBoxes: [],
+            subQuestions: [],
+            element: container,
+            assets,
+            host: null,
+            encryptedFont,
+            sharedOption: true,
+        }];
+    });
+}
+
 function readQuestions(document) {
     if (!document?.querySelectorAll) return [];
     const roots = questionRoots(document);
-    return roots.map((element, index) => {
+    return roots.flatMap((element, index) => {
+        const shared = readSharedOptionQuestions(element, index);
+        if (shared?.length) return shared;
         const profile = profileFor(element);
         const titleNode = profile?.exercise ? exerciseStem(element, profile) : (profile && element.querySelector(profile.title)) || element.querySelector('.fontLabel') || element.querySelector(TITLE_SELECTOR) || element.querySelector('h3');
         const legacyId = element.dataset.questionId || element.getAttribute('data') || element.querySelector('.questionId')?.value;
@@ -326,7 +432,7 @@ function readQuestions(document) {
             }
         }
         const title = cleanTitle(titleText);
-        if (profile?.exercise && (!title || !['single', 'multiple', 'judge'].includes(type) || !choices.length || /^(?:单选题?|多选题?|判断题?|是非题?|填空题?)$/.test(title))) return null;
+        if (profile?.exercise && (!title || !['single', 'multiple', 'judge'].includes(type) || !choices.length || /^(?:单选题?|多选题?|判断题?|是非题?|填空题?)$/.test(title))) return [];
         const suffix = (typeInput?.name || typeInput?.id)?.replace(/^(?:answertype|type)/, '') || legacyId || element.id || String(index + 1);
         const host = (element.matches('.Py-mian1') || (element.matches('.TiMu.newTiMu') && element.querySelector('li[qid]'))) ? {
             kind: element.matches('.Py-mian1') ? 'mobile-chapter' : 'modern-chapter',
@@ -339,8 +445,8 @@ function readQuestions(document) {
         const options = type === 'matching'
             ? Array.from(element.querySelectorAll('.line_answer_ct .firstUlList li, .line_answer_ct .secondUlList li')).map(li => visibleText(li)).filter(Boolean)
             : choices.map(item => item.text);
-        return { id: suffix, nativeId, title, type, options, choices, fields, matchingBoxes, subQuestions, element, assets, host, encryptedFont };
-    }).filter(question => question?.title);
+        return title ? [{ id: suffix, nativeId, title, type, options, choices, fields, matchingBoxes, subQuestions, element, assets, host, encryptedFont }] : [];
+    });
 }
 
 function collectQuestions(document) {

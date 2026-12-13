@@ -2,6 +2,7 @@
 const defaults = Object.freeze({
     doVideo: true, doDocument: true, doLive: true, doWork: true, doRenwu: false, doNoMission: false,
     doAI: true, autoSubmit: true, keepAwake: true, bgAudioKeepAlive: true,
+    unlockClipboard: true, alertSound: true, alertNotify: true,
     // 本地后台守护进程（127.0.0.1:6503/add）仅支持在代码内手动开启，不在 UI 展示
     localDaemonEnabled: false, localDaemonUrl: 'http://127.0.0.1:6503/add',
     autoNextQuestion: true, autoMastery: false,

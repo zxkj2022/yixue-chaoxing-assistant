@@ -18,14 +18,15 @@ function formatRuntime(seconds) {
     return Math.floor(minutes / 60) + '小时' + (remainder ? remainder + '分' : '');
 }
 
-function createDashboard(context, { courseName = '课程任务', onRun, onConnect, onRefreshProgress }) {
+function createDashboard(context, { courseName = '课程任务', onRun, onConnect, onRefreshProgress, queueConfig }) {
     const { document, window, root, bank, settings, access, logoUrl, modal, saveToken, connect } = context;
+    let activeCourseName = courseName;
     const main = element(document, 'main', { id: 'yixue-course-dashboard', className: 'yixue-dashboard' });
     const container = element(document, 'div', { className: 'container-fluid' });
     const status = element(document, 'span', { className: 'yixue-connection-status' });
     const heading = element(document, 'div', { className: 'yixue-page-heading' }, [
         element(document, 'span', { className: 'yixue-eyebrow', text: '当前课程' }),
-        element(document, 'h1', { id: 'yixue-course-name', text: courseName, title: courseName }),
+        element(document, 'h1', { id: 'yixue-course-name', text: activeCourseName, title: activeCourseName }),
     ]);
     const topbar = element(document, 'header', { className: 'yixue-topbar' }, [
         element(document, 'div', { className: 'yixue-brand' }, [brand(document, logoUrl, 'yixue-brand-mark'),
@@ -59,6 +60,8 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
         }
         autoSubmit.checked = settings.get('autoSubmit', true) === true;
         keepAwake.checked = settings.get('keepAwake', true) === true;
+        alertSound.checked = settings.get('alertSound', true) === true;
+        unlockClipboard.checked = settings.get('unlockClipboard', true) === true;
         account.render();
         screenAwake.update({ enabled: keepAwake.checked });
     }
@@ -87,6 +90,10 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
     });
     const autoSubmit = element(document, 'input', { id: 'yixue-option-autoSubmit', type: 'checkbox' });
     autoSubmit.addEventListener('change', () => settings.set('autoSubmit', autoSubmit.checked));
+    const alertSound = element(document, 'input', { id: 'yixue-option-alertSound', type: 'checkbox', checked: settings.get('alertSound', true) === true });
+    alertSound.addEventListener('change', () => settings.set('alertSound', alertSound.checked));
+    const unlockClipboard = element(document, 'input', { id: 'yixue-option-unlockClipboard', type: 'checkbox', checked: settings.get('unlockClipboard', true) === true });
+    unlockClipboard.addEventListener('change', () => settings.set('unlockClipboard', unlockClipboard.checked));
     const awakeOption = element(document, 'div', { className: 'yixue-awake-option yixue-option-pair' }, [
         element(document, 'label', { className: 'yixue-answer-option', htmlFor: keepAwake.id }, [keepAwake, element(document, 'span', {}, [
             element(document, 'strong', { text: '亮屏与后台保活' }),
@@ -95,6 +102,16 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
         element(document, 'label', { className: 'yixue-answer-option', htmlFor: autoSubmit.id }, [autoSubmit, element(document, 'span', {}, [
             element(document, 'strong', { text: '章节测验达标后提交' }),
             element(document, 'span', { className: 'yixue-awake-status', text: '按匹配率达标自动提交' }),
+        ])]),
+    ]);
+    const extraOption = element(document, 'div', { className: 'yixue-awake-option yixue-option-pair' }, [
+        element(document, 'label', { className: 'yixue-answer-option', htmlFor: unlockClipboard.id }, [unlockClipboard, element(document, 'span', {}, [
+            element(document, 'strong', { text: '允许复制粘贴与右键' }),
+            element(document, 'span', { className: 'yixue-awake-status', text: '作业与考试页自动解除复制限制' }),
+        ])]),
+        element(document, 'label', { className: 'yixue-answer-option', htmlFor: alertSound.id }, [alertSound, element(document, 'span', {}, [
+            element(document, 'strong', { text: '验证弹窗声音与桌面提醒' }),
+            element(document, 'span', { className: 'yixue-awake-status', text: '检测到人脸或验证码时主动提示' }),
         ])]),
     ]);
     let running = false, runController = null, runTimer = null, nightNotice = null;
@@ -156,7 +173,7 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
         }
         if (options.challenge) refreshSettings();
     }
-    tasks.body.append(taskGrid, awakeOption, element(document, 'div', { className: 'yixue-run-actions' }, [start, challenge]));
+    tasks.body.append(taskGrid, awakeOption, extraOption, element(document, 'div', { className: 'yixue-run-actions' }, [start, challenge]));
     const config = card('账户与配置', '保存在当前浏览器');
     config.element.classList.add('yixue-config-card');
     const account = createAccountView({ document, bank, settings, prefix: 'yixue-dashboard', onConnect: onConnect || connect, onSave: saveToken, getDisplayToken: access.getDisplayToken, dashboard: true });
@@ -184,7 +201,78 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
         notice.sheet.append(element(document, 'p', { className: 'yx-body-copy', text: '当前视频将在下一次进度上报时直接按设定倍速应用。' }), button(document, '确定', () => notice.close(), { className: 'yx-button yx-primary' }));
     }, { id: 'yixue-save-settings', className: 'btn btn-success' });
     config.body.append(account.element, fields, element(document, 'div', { className: 'yixue-save-row' }, [saveConfig, saveStatus]));
-    controls.append(tasks.element, config.element);
+
+    let unsubscribeQueue = () => {};
+    let queueCardElement = null;
+    if (queueConfig?.queue) {
+        const queue = queueConfig.queue;
+        const queueCard = card('多课队列连刷', '同控制台协议依次执行');
+        queueCard.element.classList.add('yixue-queue-card');
+        queueCardElement = queueCard.element;
+        const queueList = element(document, 'div', { id: 'yixue-queue-list', className: 'yixue-queue-list' });
+        const queueEmpty = element(document, 'p', { className: 'yixue-queue-empty', text: '暂无排队课程；可先加入当前课程或一键导入账号全部课程。' });
+        const addCurrentBtn = button(document, '加入当前课', () => {
+            const added = queueConfig.onAddCurrent?.();
+            activityLog.append(added ? '已将当前课程加入连刷队列。' : '当前课程已在队列中，已同步最新信息。');
+        }, { id: 'yixue-queue-add', className: 'btn btn-light' });
+        const importBtn = button(document, '导入账号课程', async () => {
+            importBtn.disabled = true;
+            try {
+                const count = await queueConfig.onImportCourses?.();
+                activityLog.append(count ? `已导入 ${count} 门新课程到队列。` : '未发现新的可导入课程（可能已在队列中或需从学习通课程页打开）。', count ? 'success' : 'info');
+            } catch (error) {
+                activityLog.append('导入账号课程失败：' + (error?.message || error), 'warning');
+            } finally {
+                if (!destroyed) importBtn.disabled = false;
+            }
+        }, { id: 'yixue-queue-import', className: 'btn btn-light' });
+        const runQueueBtn = button(document, '队列连刷', () => {
+            if (queue.snapshot().status === 'running' || running) {
+                queueConfig.onStopQueue?.();
+            } else {
+                queueConfig.onRunQueue?.();
+            }
+        }, { id: 'yixue-queue-run', className: 'btn btn-primary' });
+        const clearQueueBtn = button(document, '清空', () => {
+            queue.clear();
+            activityLog.append('已清空多课连刷队列。');
+        }, { id: 'yixue-queue-clear', className: 'btn btn-light' });
+        const statusLabels = { pending: '待开始', running: '进行中', done: '已完成', skipped: '已跳过', failed: '失败' };
+        const renderQueue = snap => {
+            queueList.replaceChildren();
+            const isQueueRunning = snap.status === 'running';
+            runQueueBtn.textContent = isQueueRunning ? '停止队列' : '队列连刷';
+            runQueueBtn.disabled = !isQueueRunning && snap.items.length === 0;
+            queueEmpty.hidden = snap.items.length > 0;
+            for (const item of snap.items) {
+                const row = element(document, 'div', { className: 'yixue-queue-item', 'data-status': item.status }, [
+                    element(document, 'span', { className: 'yixue-queue-name', text: item.name, title: item.name }),
+                    element(document, 'span', { className: 'yixue-queue-badge', text: statusLabels[item.status] || item.status }),
+                    element(document, 'div', { className: 'yixue-queue-ops' }, [
+                        button(document, '↑', () => queue.move(item.key, -1), { className: 'yixue-queue-op', 'aria-label': '上移' }),
+                        button(document, '↓', () => queue.move(item.key, 1), { className: 'yixue-queue-op', 'aria-label': '下移' }),
+                        button(document, '×', () => queue.remove(item.key), { className: 'yixue-queue-op', 'aria-label': '移除' }),
+                    ]),
+                ]);
+                queueList.append(row);
+            }
+        };
+        queueCard.body.append(element(document, 'div', { className: 'yixue-queue-actions' }, [addCurrentBtn, importBtn, runQueueBtn, clearQueueBtn]), queueList, queueEmpty);
+        unsubscribeQueue = queue.subscribe(renderQueue);
+    }
+
+    controls.append(tasks.element, config.element, ...(queueCardElement ? [queueCardElement] : []));
+    const attentionBanner = element(document, 'div', { id: 'yixue-attention-banner', className: 'yixue-attention-banner', role: 'alert', hidden: true });
+    const attentionText = element(document, 'span', {});
+    let attentionResolver = null;
+    const attentionButton = button(document, '我已完成验证，继续', () => {
+        const resolve = attentionResolver;
+        attentionResolver = null;
+        attentionBanner.hidden = true;
+        resolve?.();
+    }, {});
+    attentionBanner.append(attentionText, attentionButton);
+
     const progressCard = card('任务进度');
     progressCard.element.classList.add('yixue-overview');
     const refreshProgress = button(document, '刷新进度', async () => {
@@ -227,7 +315,7 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
     logCard.element.classList.add('yixue-activity-card');
     logCard.body.querySelector('.yixue-card-heading').append(activityLog.count);
     logCard.body.append(productInfo.element, activityLog.toolbar, log, activityLog.empty);
-    reports.append(progressCard.element, logCard.element);
+    reports.append(attentionBanner, progressCard.element, logCard.element);
     columns.append(controls, reports);
     container.append(topbar, columns, element(document, 'footer', { className: 'yixue-footer' }, [element(document, 'a', { text: '易学助手官网', href: 'https://www.yxzs.love/', target: '_blank', rel: 'noopener noreferrer' }), ' · 课程任务控制台']));
     main.append(container);
@@ -246,9 +334,25 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
     return {
         element: main,
         log: activityLog.append,
+        setCourseName(name) {
+            activeCourseName = String(name || '课程任务');
+            const titleEl = heading.querySelector('#yixue-course-name');
+            if (titleEl) { titleEl.textContent = activeCourseName; titleEl.title = activeCourseName; }
+        },
+        setAttention(hit, onResolve) {
+            if (!hit) {
+                attentionResolver = null;
+                attentionBanner.hidden = true;
+                return;
+            }
+            attentionResolver = typeof onResolve === 'function' ? onResolve : null;
+            attentionText.textContent = hit.label || '检测到需要人工处理的验证弹窗，请完成后继续。';
+            attentionButton.hidden = !attentionResolver;
+            attentionBanner.hidden = false;
+        },
         setCourseEnded(ended) {
             const titleEl = heading.querySelector('#yixue-course-name');
-            if (ended && titleEl && !titleEl.textContent.includes('已结课')) titleEl.textContent = courseName + '（已结课）';
+            if (ended && titleEl && !titleEl.textContent.includes('已结课')) titleEl.textContent = activeCourseName + '（已结课）';
         },
         setDailyTime(info) {
             if (!info) return;
@@ -291,7 +395,7 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
             chapterProgress.setValue(value);
         },
         setRunning, refreshSettings,
-        destroy() { if (!destroyed) { destroyed = true; nightNotice?.close(); screenAwake.destroy(); runController?.abort(abortError()); clearInterval(runTimer); unsubscribe(); account.destroy(); productInfo.destroy(); main.remove(); } },
+        destroy() { if (!destroyed) { destroyed = true; nightNotice?.close(); screenAwake.destroy(); runController?.abort(abortError()); clearInterval(runTimer); unsubscribe(); unsubscribeQueue(); account.destroy(); productInfo.destroy(); main.remove(); } },
     };
 }
 

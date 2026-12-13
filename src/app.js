@@ -23,6 +23,10 @@ const { createChapterVisits, isVisitEnabled } = require('./platform/chapter-visi
 const { prepareVideoSession } = require('./platform/video-session');
 const { createScriptGuard } = require('./core/script-guard');
 const { createUpdateChecker } = require('./core/updates');
+const { createClipboardUnlock } = require('./core/clipboard-unlock');
+const { createAttentionGuard } = require('./core/attention-guard');
+const { createCourseQueue, parseChaoxingCourseList, zhihuishuCourseKey } = require('./core/course-queue');
+const { matchExternalPlatform } = require('./platform/registry');
 const { support } = require('./core/product');
 const showScriptConflict = require('./ui/conflict');
 const restoreTargets = new WeakSet();
@@ -35,12 +39,14 @@ async function bootstrap({ restored = false } = {}) {
         setupPolymasPreviewBridge({ document, window });
         return;
     }
-    const route = zhihuishu === 'work' ? 'work'
+    const external = zhihuishu ? null : matchExternalPlatform(location.href);
+    const route = external ? `ext-${external.mode}`
+        : zhihuishu === 'work' ? 'work'
         : (zhihuishu === 'exam' || zhihuishu === 'questions') ? 'exam'
         : zhihuishu ? 'zhihuishu-' + zhihuishu
         : classifyPage(location.href);
-    const reviewPage = isReviewPath(location.href) || (['work', 'exam', 'other'].includes(route) && isReviewDocument(document));
-    const questionPage = reviewPage || ['work', 'exam', 'zhihuishu-study'].includes(route) || /\/(?:work\/phone\/work|modules\/work\/index\.html|page\/quiz\/stu\/answerQuestion2)/.test(location.pathname);
+    const reviewPage = !external && (isReviewPath(location.href) || (['work', 'exam', 'other'].includes(route) && isReviewDocument(document)));
+    const questionPage = reviewPage || ['work', 'exam', 'zhihuishu-study', 'ext-quiz'].includes(route) || /\/(?:work\/phone\/work|modules\/work\/index\.html|page\/quiz\/stu\/answerQuestion2)/.test(location.pathname);
     if (route === 'other' && !questionPage) return;
     if (!restoreTargets.has(window)) {
         restoreTargets.add(window);
@@ -126,6 +132,143 @@ async function bootstrap({ restored = false } = {}) {
     }
     if (reviewPage) return;
 
+    let clipboard = null;
+    if (['work', 'exam', 'zhihuishu-study', 'study', 'ext-study', 'ext-quiz'].includes(route)) {
+        clipboard = createClipboardUnlock({ document, window, unsafeWindow: unwrapWindow(unsafeWindow), enabled: settings.get('unlockClipboard', true) });
+        lifetime.add(() => clipboard.destroy());
+    }
+
+    if (external) {
+        if (external.id === 'welearn' && external.mode === 'frame') {
+            const { setupWelearnFrameBridge } = require('./platform/welearn');
+            lifetime.add(setupWelearnFrameBridge({ document, window, settings, bank, answerCache, unsafeWindow: unwrapWindow(unsafeWindow) }));
+            return;
+        }
+        const controller = new AbortController(); activeController = controller;
+        let study = null;
+        const panel = ui.showQuestionPanel({
+            title: `${external.name}学习助手`,
+            showClipboard: external.mode !== 'entry',
+            onClipboardToggle: enabled => clipboard?.update(enabled),
+            onPause: paused => study?.pause?.(paused),
+            onConnect: () => ui.requestApiToken(),
+            onRefresh: () => bank.refreshBalance({ force: true }),
+            onAiToggle: enabled => settings.set('doAI', enabled),
+        });
+        if (external.mode === 'entry') {
+            panel.log(`已识别 ${external.name}，请进入具体课程学习页或作业/考试页后使用。`);
+            return;
+        }
+        const extAwake = createScreenAwake({ document, window });
+        lifetime.add(() => extAwake.destroy());
+        const extAttention = createAttentionGuard({
+            document, window, settings, platform: external.id,
+            onDetect: hit => panel.setAttention?.(hit, () => extAttention.markResolved()),
+            onResolve: () => panel.setAttention?.(null),
+            onLog: (msg, tone) => panel.log(msg, tone),
+        });
+        lifetime.add(() => extAttention.destroy());
+        const fetchBytes = url => new Promise((resolve, reject) => {
+            GM_xmlhttpRequest({
+                method: 'GET', url, responseType: 'arraybuffer', timeout: 12000,
+                onload: res => {
+                    if (res.status >= 200 && res.status < 300 && res.response) resolve(new Uint8Array(res.response));
+                    else reject(new Error('HTTP ' + res.status));
+                },
+                onerror: () => reject(new Error('字体加载失败')),
+                ontimeout: () => reject(new Error('字体加载超时')),
+            });
+        });
+        const extQueue = createCourseQueue({ platform: external.id, store, window });
+        lifetime.add(() => extQueue.destroy());
+        const adapter = external.create({
+            document, window, settings, store, bank, answerCache,
+            unsafeWindow: unwrapWindow(unsafeWindow),
+            attentionGuard: extAttention, fetchBytes, signal: controller.signal,
+            onLog: panel.log,
+            onQuestionProgress: item => panel.setQuestionState?.(item),
+            waitIfPaused: panel.waitIfPaused,
+            emit: event => {
+                if (event.type === 'log') panel.log(event.message, event.tone);
+                if (event.type === 'pauseSync') void panel.setPaused(event.paused, { notify: false });
+                if (event.type === 'state') {
+                    const map = { stopped: '已停止', paused: '已暂停', blocked: '等待验证', waiting: '等待加载', playing: '正在学习', ended: '本节结束', finished: '已遍历完成', switching: '正在切换' };
+                    const statusEl = (panel.bodyElement || panel.element).querySelector('[role="status"]');
+                    if (statusEl) statusEl.textContent = map[event.status] || '等待开始';
+                    extAwake.update({ enabled: settings.get('keepAwake', true), running: event.running && !event.paused });
+                    if (event.status === 'finished' && extQueue.snapshot().status === 'running' && extQueue.isOwner()) {
+                        const next = extQueue.advance('done', '已遍历完成');
+                        if (next?.url) {
+                            panel.log(`${external.name}当前课程完成，3 秒后跳转下一门：${next.name}`, 'success');
+                            window.setTimeout(() => { window.location.href = next.url; }, 3000);
+                        } else panel.log(`${external.name}多课队列已全部完成！`, 'success');
+                    }
+                }
+            },
+        });
+        const quiz = adapter.createQuiz();
+        const runQuiz = async () => {
+            if (!guard.check()) return;
+            if (!bank.getToken()) { panel.log('题库未连接，请先点击“连接题库”保存 Token。', 'warning'); return; }
+            bank.resume?.();
+            const res = await quiz.run(document, { signal: controller.signal });
+            panel.setSummary(res);
+            panel.log(res.answered ? `已填写 ${res.answered}/${res.total} 题参考答案，最终提交请由你核对确认。` : '未确认填写答案，请查看题目日志或检查题型与 Token。', res.answered ? 'info' : 'warning');
+        };
+        const actions = document.createElement('div'); actions.className = 'yixue-question-actions';
+        if (external.mode === 'study') {
+            study = adapter.createStudy();
+            lifetime.add(() => study.destroy());
+            const queueBar = document.createElement('div'); queueBar.className = 'yixue-question-actions';
+            const queueStatus = document.createElement('p'); queueStatus.className = 'yixue-question-usage';
+            const curEntry = () => ({ key: adapter.courseKey(location.href), name: document.title.replace(/[-_|].*$/, '').trim() || external.name + '课程', url: location.href });
+            for (const [label, fn] of [
+                ['开始学习', () => { void panel.setPaused(false, { notify: false }); extAwake.update({ enabled: settings.get('keepAwake', true), running: true }); study.start(); }],
+                ['下一节', () => study.next()],
+                ['停止学习', () => { extQueue.stop(); study.stop(); extAwake.update({ running: false }); void panel.setPaused(false, { notify: false }); }],
+                ['查询当前题目', () => void runQuiz().catch(err => panel.log(err.message, 'warning'))],
+            ]) {
+                const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'yixue-panel-button'; btn.textContent = label;
+                btn.addEventListener('click', fn); actions.append(btn);
+            }
+            const addBtn = document.createElement('button'); addBtn.type = 'button'; addBtn.className = 'yixue-panel-button'; addBtn.textContent = '加入队列';
+            addBtn.addEventListener('click', () => panel.log(extQueue.add(curEntry()) ? `已将当前${external.name}课程加入队列。` : '该课程已在队列中。'));
+            const runQBtn = document.createElement('button'); runQBtn.type = 'button'; runQBtn.className = 'yixue-panel-button'; runQBtn.textContent = '队列连刷';
+            runQBtn.addEventListener('click', () => {
+                if (extQueue.snapshot().status === 'running') { extQueue.stop(); panel.log(`已停止${external.name}多课队列。`); return; }
+                if (!extQueue.snapshot().items.length) extQueue.add(curEntry());
+                const started = extQueue.start();
+                if (!started.ok) { panel.log('另一个标签页正在运行该平台队列。', 'warning'); return; }
+                if (started.item.key === adapter.courseKey(location.href)) { extAwake.update({ enabled: settings.get('keepAwake', true), running: true }); study.start(); }
+                else if (started.item.url) window.location.href = started.item.url;
+            });
+            const clearBtn = document.createElement('button'); clearBtn.type = 'button'; clearBtn.className = 'yixue-panel-button'; clearBtn.textContent = '清空队列';
+            clearBtn.addEventListener('click', () => { extQueue.clear(); panel.log(`已清空${external.name}多课队列。`); });
+            queueBar.append(addBtn, runQBtn, clearBtn);
+            lifetime.add(extQueue.subscribe(snap => {
+                runQBtn.textContent = snap.status === 'running' ? '停止队列' : '队列连刷';
+                const done = snap.items.filter(item => item.status === 'done').length;
+                queueStatus.textContent = snap.items.length ? `${external.name}多课队列：已完成 ${done}/${snap.items.length} 门${snap.status === 'running' ? '（连刷中）' : ''}` : '';
+            }));
+            (panel.bodyElement || panel.element.querySelector('.yixue-question-body')).prepend(actions, queueBar, queueStatus);
+            panel.log(`已识别 ${external.name} 学习页面，点击“开始学习”运行。`);
+            const initSnap = extQueue.snapshot();
+            if (initSnap.status === 'running' && !initSnap.ownedByOther && extQueue.currentItem()?.key === adapter.courseKey(location.href) && extQueue.claimOwnership()) {
+                panel.log(`检测到进行中的${external.name}队列，自动继续学习。`);
+                extAwake.update({ enabled: settings.get('keepAwake', true), running: true });
+                study.start();
+            }
+        } else {
+            const queryBtn = document.createElement('button'); queryBtn.type = 'button'; queryBtn.className = 'yixue-panel-button'; queryBtn.textContent = '查询并填写当前页';
+            queryBtn.addEventListener('click', async () => { queryBtn.disabled = true; try { await runQuiz(); } finally { queryBtn.disabled = false; } });
+            actions.append(queryBtn);
+            (panel.bodyElement || panel.element.querySelector('.yixue-question-body')).prepend(actions);
+            panel.log(`已识别 ${external.name} 答题页面（默认只填不自动交卷）。`);
+            if (bank.getToken() && !restored) void runQuiz().catch(err => panel.log(err.message, 'warning'));
+        }
+        return;
+    }
+
     function openChapterQuestions(href, { signal } = {}) {
         if (signal?.aborted) return Promise.reject(abortError());
         const mountHost = ui?.overlayRoot || document.getElementById('yixue-ui-root') || document.body;
@@ -164,6 +307,10 @@ async function bootstrap({ restored = false } = {}) {
                 try {
                     if (!frame.contentDocument) throw new Error('无法读取章节测验，请在原页面处理。');
                     if (frame.contentDocument.URL === 'about:blank') return;
+                    if (settings.get('unlockClipboard', true)) {
+                        const frameClip = createClipboardUnlock({ document: frame.contentDocument, window: frame.contentWindow, unsafeWindow: unwrapWindow(frame.contentWindow), enabled: true });
+                        lifetime.add(() => frameClip.destroy());
+                    }
                     finish(null, {
                         document: frame.contentDocument,
                         window: unwrapWindow(frame.contentWindow),
@@ -181,23 +328,71 @@ async function bootstrap({ restored = false } = {}) {
     if (route === 'zhihuishu-study' || route === 'zhihuishu-entry') {
         const controller = new AbortController(); activeController = controller;
         let study;
-        const panel = ui.showQuestionPanel({ title: '智慧树学习助手', onPause: paused => study?.pause(paused), onConnect: () => ui.requestApiToken() });
+        const panel = ui.showQuestionPanel({
+            title: '智慧树学习助手',
+            showClipboard: route === 'zhihuishu-study',
+            onClipboardToggle: enabled => clipboard?.update(enabled),
+            onPause: paused => study?.pause(paused),
+            onConnect: () => ui.requestApiToken(),
+        });
         if (route === 'zhihuishu-entry') { panel.log('请打开具体课程的学习页面，再点击开始播放。'); return; }
         const zhsAwake = createScreenAwake({ document, window });
         lifetime.add(() => zhsAwake.destroy());
+        const zhsAttention = createAttentionGuard({
+            document, window, settings, platform: 'zhihuishu',
+            onDetect: hit => panel.setAttention?.(hit, () => zhsAttention.markResolved()),
+            onResolve: () => panel.setAttention?.(null),
+            onLog: (msg, tone) => panel.log(msg, tone),
+        });
+        lifetime.add(() => zhsAttention.destroy());
+        const zhsQueue = createCourseQueue({ platform: 'zhihuishu', store, window });
+        lifetime.add(() => zhsQueue.destroy());
         const actions = document.createElement('div'); actions.className = 'yixue-question-actions';
+        const queueBar = document.createElement('div'); queueBar.className = 'yixue-question-actions';
+        const queueStatus = document.createElement('p'); queueStatus.className = 'yixue-question-usage';
+        const currentZhsEntry = () => ({ key: zhihuishuCourseKey(location.href), name: document.title.replace(/[-_].*$/, '').trim() || '智慧树课程', url: location.href });
         const workflow = createQuestionWorkflow({ bank, settings, transport, unsafeWindow: unwrapWindow(unsafeWindow), answerCache, onLog: panel.log, onQuestionProgress: item => panel.setQuestionState?.(item), waitIfPaused: panel.waitIfPaused, onCollect: collection.send });
-        for (const [text, callback] of [['开始播放', () => { void panel.setPaused(false, { notify: false }); zhsAwake.update({ enabled: settings.get('keepAwake', true), running: true }); study.start(); }], ['下一资源', () => study.next()], ['停止播放', () => { study.stop(); zhsAwake.update({ running: false }); void panel.setPaused(false, { notify: false }); }], ['查询当前练习', async () => {
+        for (const [text, callback] of [['开始播放', () => { void panel.setPaused(false, { notify: false }); zhsAwake.update({ enabled: settings.get('keepAwake', true), running: true }); study.start(); }], ['下一资源', () => study.next()], ['停止播放', () => { zhsQueue.stop(); study.stop(); zhsAwake.update({ running: false }); void panel.setPaused(false, { notify: false }); }], ['查询当前练习', async () => {
             try { bank.resume?.(); panel.setSummary(await workflow.run(document, { signal: controller.signal })); }
             catch (error) { panel.log(error.message, 'warning'); }
         }]]) {
             const button = document.createElement('button'); button.type = 'button'; button.className = 'yixue-panel-button'; button.textContent = text;
             button.addEventListener('click', callback); actions.append(button);
         }
-        (panel.bodyElement || panel.element.querySelector('.yixue-question-body')).prepend(actions);
+        const addZhsQueueBtn = document.createElement('button'); addZhsQueueBtn.type = 'button'; addZhsQueueBtn.className = 'yixue-panel-button'; addZhsQueueBtn.textContent = '加入队列';
+        addZhsQueueBtn.addEventListener('click', () => {
+            const added = zhsQueue.add(currentZhsEntry());
+            panel.log(added ? '已将当前智慧树课程加入多课队列。' : '当前智慧树课程已在队列中。');
+        });
+        const runZhsQueueBtn = document.createElement('button'); runZhsQueueBtn.type = 'button'; runZhsQueueBtn.className = 'yixue-panel-button'; runZhsQueueBtn.textContent = '队列连刷';
+        runZhsQueueBtn.addEventListener('click', () => {
+            if (zhsQueue.snapshot().status === 'running') { zhsQueue.stop(); panel.log('已停止智慧树多课队列。'); return; }
+            if (!zhsQueue.snapshot().items.length) zhsQueue.add(currentZhsEntry());
+            const started = zhsQueue.start();
+            if (!started.ok) { panel.log(started.reason === 'owned-by-other' ? '另一个标签页正在运行智慧树队列，请勿重复启动。' : '队列为空。', 'warning'); return; }
+            if (started.item.key === zhihuishuCourseKey(location.href)) {
+                panel.log(`开始队列连刷：${started.item.name}`);
+                void panel.setPaused(false, { notify: false });
+                zhsAwake.update({ enabled: settings.get('keepAwake', true), running: true });
+                study.start();
+            } else if (started.item.url) {
+                panel.log(`正在跳转到队列首门课程：${started.item.name}`);
+                window.location.href = started.item.url;
+            }
+        });
+        const clearZhsQueueBtn = document.createElement('button'); clearZhsQueueBtn.type = 'button'; clearZhsQueueBtn.className = 'yixue-panel-button'; clearZhsQueueBtn.textContent = '清空队列';
+        clearZhsQueueBtn.addEventListener('click', () => { zhsQueue.clear(); panel.log('已清空智慧树多课队列。'); });
+        queueBar.append(addZhsQueueBtn, runZhsQueueBtn, clearZhsQueueBtn);
+        lifetime.add(zhsQueue.subscribe(snap => {
+            runZhsQueueBtn.textContent = snap.status === 'running' ? '停止队列' : '队列连刷';
+            const doneCount = snap.items.filter(item => item.status === 'done').length;
+            queueStatus.textContent = snap.items.length ? `智慧树多课队列：已完成 ${doneCount}/${snap.items.length} 门${snap.status === 'running' ? '（连刷中）' : ''}` : '';
+        }));
+        (panel.bodyElement || panel.element.querySelector('.yixue-question-body')).prepend(actions, queueBar, queueStatus);
         const statuses = { stopped: '已停止', paused: '已暂停', blocked: '等待处理验证码', waiting: '等待播放器', playing: '正在播放', ended: '播放结束', finished: '已遍历完成', switching: '正在切换资源' };
+        let advancingZhsQueue = false;
         study = createZhihuishuStudy({
-            document, window, settings, store, signal: controller.signal,
+            document, window, settings, store, signal: controller.signal, attentionGuard: zhsAttention,
             solveExercise: root => workflow.run(root, { signal: controller.signal }),
             emit: event => {
                 if (event.type === 'log') panel.log(event.message, event.tone);
@@ -206,11 +401,29 @@ async function bootstrap({ restored = false } = {}) {
                     const statusEl = (panel.bodyElement || panel.element).querySelector('[role="status"]');
                     if (statusEl) statusEl.textContent = statuses[event.status] || '等待开始';
                     zhsAwake.update({ enabled: settings.get('keepAwake', true), running: event.running && !event.paused });
+                    if (event.status === 'finished' && !advancingZhsQueue && zhsQueue.snapshot().status === 'running' && zhsQueue.isOwner()) {
+                        advancingZhsQueue = true;
+                        const next = zhsQueue.advance('done', '已遍历完成');
+                        if (next?.url) {
+                            panel.log(`当前课程已完成，3 秒后自动跳转下一门队列课程：${next.name}`, 'success');
+                            window.setTimeout(() => { window.location.href = next.url; }, 3000);
+                        } else {
+                            panel.log('智慧树多课队列已全部完成！', 'success');
+                        }
+                    }
                 }
             },
         });
         lifetime.add(() => study.destroy());
-        panel.log('已识别智慧树/Polymas 学习页面（已启用静音防拦截、失焦自动恢复与弹题自动处理），点击“开始播放”运行。');
+        panel.log('已识别智慧树/Polymas 学习页面（已启用静音防拦截、失焦自动恢复、弹题自动处理与验证码提醒），点击“开始播放”运行。');
+        const initialSnap = zhsQueue.snapshot();
+        if (initialSnap.status === 'running' && !initialSnap.ownedByOther && zhsQueue.currentItem()?.key === zhihuishuCourseKey(location.href)) {
+            if (zhsQueue.claimOwnership()) {
+                panel.log(`检测到进行中的智慧树队列，自动接续播放：${zhsQueue.currentItem().name}`, 'info');
+                zhsAwake.update({ enabled: settings.get('keepAwake', true), running: true });
+                study.start();
+            }
+        }
         return;
     }
 
@@ -237,11 +450,32 @@ async function bootstrap({ restored = false } = {}) {
     if (route === 'dashboard') {
         if (!access.hasAccess() && !await ui.requestCourseAccess()) return;
         guard.assertAllowed();
-        let surface, running = false, lastRunner = null, lastController = null;
-        lifetime.add(() => lastController?.abort());
+        let surface, running = false, lastRunner = null, lastController = null, queueController = null;
+        lifetime.add(() => { queueController?.abort(); lastController?.abort(); });
         const studyTime = createStudyTimeTracker({ store, uid: context.uid, courseId: context.courseId });
         const keepAlive = createBackgroundKeepAlive({ document, window });
         lifetime.add(() => keepAlive.destroy());
+        const cxAttention = createAttentionGuard({
+            document, window, settings, platform: 'chaoxing',
+            onDetect: hit => surface?.setAttention?.(hit, () => cxAttention.markResolved()),
+            onResolve: () => surface?.setAttention?.(null),
+            onLog: (msg, tone) => surface?.log?.(msg, tone),
+        });
+        lifetime.add(() => cxAttention.destroy());
+        const cxQueue = createCourseQueue({ platform: 'chaoxing', store, window });
+        lifetime.add(() => cxQueue.destroy());
+        const currentQueueEntry = () => ({
+            key: `${context.courseId}:${context.classId}`,
+            name: context.courseName || `课程 ${context.courseId}`,
+            url: consoleUrl(context),
+            origin: context.origin,
+            prefix: context.prefix,
+            courseId: context.courseId,
+            classId: context.classId,
+            cpi: context.cpi,
+            uid: context.uid,
+            fid: context.fid,
+        });
         const daemonRequest = (url, payload, { signal } = {}) => new Promise((resolve, reject) => {
             if (signal?.aborted) return reject(abortError());
             let settled = false, handle;
@@ -260,14 +494,16 @@ async function bootstrap({ restored = false } = {}) {
                 onabort: () => finish(abortError()),
             });
         });
-        const run = async ({ challenge, signal }) => {
+        const run = async ({ challenge, signal, courseContext = context }) => {
             guard.assertAllowed();
-            if (running) return;
+            if (running) return { ok: false, fatal: false };
             running = true;
             bank.resume?.();
+            const activeCtx = courseContext;
             const keepAliveEnabled = () => settings.get('keepAwake', true) === true && settings.get('bgAudioKeepAlive', true) === true;
             keepAlive.update({ enabled: keepAliveEnabled(), running: true });
             lastController?.abort(); lastRunner = null; lastController = null;
+            surface.setCourseName?.(activeCtx.courseName || context.courseName);
             surface.setRemaining(null);
             surface.setProgress(0);
             surface.setSummary({});
@@ -278,8 +514,9 @@ async function bootstrap({ restored = false } = {}) {
             signal?.addEventListener('abort', cancel, { once: true });
             scope.add(() => signal?.removeEventListener('abort', cancel));
             if (signal?.aborted) cancel();
+            let outcome = { ok: false, fatal: false, message: '' };
             try {
-                if (!context.courseId || !context.classId) throw new Error('课程参数不全，请从课程首页重新进入控制台。');
+                if (!activeCtx.courseId || !activeCtx.classId) throw new Error('课程参数不全，请从课程首页重新进入控制台。');
                 const dailyStatus = studyTime.status(settings.get('dailyLimitHours', 18));
                 if (dailyStatus.overLimit) {
                     surface.log(`今日同账号累计上报已达 ${dailyStatus.hours} 小时（警戒线 ${dailyStatus.limit} 小时），继续高强度刷课可能触发平台清零风险。`, 'warning');
@@ -296,14 +533,14 @@ async function bootstrap({ restored = false } = {}) {
                             : '页面已转入后台，已启用 Web Worker 防节流计时。', 'info');
                     }
                 });
-                const activity = createCourseActivity({ window, context, onConflict: event => {
+                const activity = createCourseActivity({ window, context: activeCtx, onConflict: event => {
                     if (event.sameCourse) controller.abort();
                     surface.log(event.sameCourse ? '检测到同一课程重复运行，已停止当前任务，请仅保留一个运行页面。' : '检测到其他课程正在运行，请避免同账号并行执行。', 'warning');
                 } });
                 const started = activity.start(); scope.add(() => activity.destroy());
                 if (!started && activity.duplicate()) throw new Error('同一课程正在其他页面运行，请先停止另一个页面再试。');
                 guard.assertAllowed();
-                surface.log('开始查询任务');
+                surface.log('开始查询任务：' + (activeCtx.courseName || activeCtx.courseId));
                 let limitWarned = dailyStatus.overLimit;
                 const recordStudyMinutes = delta => {
                     studyTime.record(delta);
@@ -323,17 +560,21 @@ async function bootstrap({ restored = false } = {}) {
                     if (event.type === 'summary') surface.setSummary(event);
                     if (event.type === 'task') surface.setTask(event);
                     if (event.type === 'courseEnded' && event.ended) surface.setCourseEnded?.(true);
+                    if (event.type === 'attention') cxAttention.trigger(event);
                 };
                 const questions = {
                     openPage: openChapterQuestions,
                     run: (page, options) => createQuestionWorkflow({ bank, settings, transport, unsafeWindow: unwrapWindow(page.defaultView || unsafeWindow), answerCache, onLog: (message, tone) => surface.log(message, tone), onCollect: collection.send }).run(page, options),
                 };
                 await activity.runExclusive(async () => {
-                    const runner = createCourseRunner({ context, transport, settings, bank, questions, emit, prepareVideoSession: course => prepareVideoSession(document, course), recordStudyMinutes, daemonRequest, taskCache });
+                    const runner = createCourseRunner({ context: activeCtx, transport, settings, bank, questions, emit, prepareVideoSession: course => prepareVideoSession(document, course), recordStudyMinutes, daemonRequest, taskCache });
                     await runner.run({ challenge, signal: controller.signal });
                     lastRunner = runner; lastController = controller;
                 });
+                outcome = { ok: true, fatal: false, message: '' };
             } catch (error) {
+                const fatal = Boolean(error?.sessionExpired || [401, 429].includes(error?.status) || error?.code === 'VERIFICATION_REQUIRED');
+                outcome = { ok: false, fatal, message: error?.message || String(error) };
                 if (controller.signal.aborted || error.name === 'AbortError') { lastRunner = null; surface.log('任务已停止，可重新开始。'); }
                 else surface.log('任务运行失败：' + error.message + '。处理后可点击启动重试。', 'danger');
             } finally {
@@ -343,21 +584,132 @@ async function bootstrap({ restored = false } = {}) {
                 running = false;
                 if (activeController === controller) activeController = null;
             }
+            return outcome;
         };
-        surface = ui.showDashboard({ courseName: context.courseName, onRun: run, onConnect: () => ui.requestApiToken(), onRefreshProgress: async () => {
-            guard.assertAllowed();
-            if (running) return;
-            if (!lastRunner?.refresh) { surface.log('请先运行课程任务，再刷新本轮进度。'); return; }
-            const controller = lastController;
-            activeController = controller;
-            try { await lastRunner.refresh(); surface.log('已刷新本轮课程进度。'); }
-            finally { if (activeController === controller) activeController = null; }
-        } });
+        const stopQueue = () => {
+            queueController?.abort(abortError());
+            queueController = null;
+            cxQueue.stop();
+            surface.setRunning(false);
+            surface.log('已停止多课连刷队列。');
+        };
+        const runQueue = async ({ resumeExisting = false } = {}) => {
+            if (queueController || running) return;
+            if (!resumeExisting) {
+                if (!cxQueue.snapshot().items.length && context.courseId && context.classId) cxQueue.add(currentQueueEntry());
+                const started = cxQueue.start();
+                if (!started.ok) {
+                    surface.log(started.reason === 'owned-by-other' ? '另一个标签页正在运行超星多课队列，请勿重复启动。' : '请先加入至少一门课程再启动队列。', 'warning');
+                    return;
+                }
+            } else if (!cxQueue.claimOwnership()) {
+                surface.log('检测到其他标签页持有队列锁，本页未重复接管。', 'warning');
+                return;
+            }
+            const qCtrl = new AbortController();
+            queueController = qCtrl;
+            surface.setRunning(true);
+            try {
+                while (!qCtrl.signal.aborted && cxQueue.snapshot().status === 'running') {
+                    const item = cxQueue.currentItem() || cxQueue.nextPending();
+                    if (!item) break;
+                    if (item.origin && item.origin !== location.origin) {
+                        surface.log(`下一门课程位于不同校域（${item.origin}），正在跳转接力：${item.name}`, 'info');
+                        location.href = consoleUrl(item);
+                        return;
+                    }
+                    surface.log(`队列连刷切换课程：${item.name}`, 'info');
+                    const courseContext = {
+                        ...context,
+                        origin: item.origin || context.origin,
+                        prefix: item.prefix ?? context.prefix,
+                        courseId: item.courseId,
+                        classId: item.classId,
+                        cpi: item.cpi || context.cpi,
+                        uid: item.uid || context.uid,
+                        fid: item.fid || context.fid,
+                        courseName: item.name,
+                    };
+                    const result = await run({ challenge: false, signal: qCtrl.signal, courseContext });
+                    if (qCtrl.signal.aborted) break;
+                    if (result.fatal) {
+                        cxQueue.pause();
+                        surface.log(`遇到全局限制（${result.message}），已暂停多课队列，请处理后继续。`, 'warning');
+                        break;
+                    }
+                    const daily = studyTime.status(settings.get('dailyLimitHours', 18));
+                    if (daily.overLimit) {
+                        cxQueue.pause();
+                        surface.log(`已达到单日学习预警上限（${daily.hours}/${daily.limit} 小时），队列自动暂停以保护账号。`, 'warning');
+                        break;
+                    }
+                    const next = cxQueue.advance(result.ok ? 'done' : 'failed', result.message || '');
+                    if (!next) {
+                        surface.log('超星多课队列已全部执行完成！', 'success');
+                        break;
+                    }
+                    surface.log(`课程「${item.name}」已结束，3 秒后同控制台切换下一门：「${next.name}」。`, 'info');
+                    await new Promise((resolve, reject) => {
+                        const timer = window.setTimeout(resolve, 3000);
+                        qCtrl.signal.addEventListener('abort', () => { window.clearTimeout(timer); reject(abortError()); }, { once: true });
+                    });
+                }
+            } catch (error) {
+                if (!qCtrl.signal.aborted && error?.name !== 'AbortError') surface.log('多课队列执行异常：' + error.message, 'danger');
+            } finally {
+                if (queueController === qCtrl) queueController = null;
+                if (cxQueue.snapshot().status === 'running' && qCtrl.signal.aborted) cxQueue.stop();
+                surface.setRunning(false);
+            }
+        };
+        const importChaoxingCourses = async () => {
+            const endpoints = [
+                'https://mooc2-ans.chaoxing.com/mooc2-ans/visit/courselistdata?courseType=1&courseFolderId=0&query=&pageHeader=0&single=0&superstarClass=0',
+                new URL('/visit/courses/list?v=16&rss=1&start=0&size=500&catalogId=0&searchname=', context.origin).href,
+            ];
+            let added = 0;
+            for (const url of endpoints) {
+                try {
+                    const res = await transport.request({ method: 'GET', url });
+                    if (res.status >= 200 && res.status < 300 && res.responseText) {
+                        const parsed = parseChaoxingCourseList(res.responseText, { baseOrigin: new URL(url).origin, cookie: document.cookie, document });
+                        if (parsed.length) { added += cxQueue.addMany(parsed); break; }
+                    }
+                } catch (_) {}
+            }
+            if (!added && context.courseId && context.classId) added += cxQueue.add(currentQueueEntry());
+            return added;
+        };
+        surface = ui.showDashboard({
+            courseName: context.courseName,
+            onRun: run,
+            onConnect: () => ui.requestApiToken(),
+            onRefreshProgress: async () => {
+                guard.assertAllowed();
+                if (running) return;
+                if (!lastRunner?.refresh) { surface.log('请先运行课程任务，再刷新本轮进度。'); return; }
+                const controller = lastController;
+                activeController = controller;
+                try { await lastRunner.refresh(); surface.log('已刷新本轮课程进度。'); }
+                finally { if (activeController === controller) activeController = null; }
+            },
+            queueConfig: {
+                queue: cxQueue,
+                onAddCurrent: () => (context.courseId && context.classId ? cxQueue.add(currentQueueEntry()) : 0),
+                onImportCourses: importChaoxingCourses,
+                onRunQueue: () => void runQueue({ resumeExisting: false }),
+                onStopQueue: stopQueue,
+            },
+        });
         surface.setDailyTime?.(studyTime.status(settings.get('dailyLimitHours', 18)));
         if (isCourseEnded(document.body?.innerText)) surface.setCourseEnded?.(true);
         const installedVersion = typeof GM_info === 'object' ? GM_info?.script?.version : '';
         surface.log('脚本初始化成功（版本 ' + (installedVersion || '未知') + '），点击启动按钮开始刷课。' + support, 'info');
         if (!bank.getToken()) surface.log('本地随机 Token 未连接题库，视频、文档可先使用；章节答题将跳过，请填写题库 Token 后再启用。', 'warning');
+        const initQueueSnap = cxQueue.snapshot();
+        if (initQueueSnap.status === 'running' && !initQueueSnap.ownedByOther && cxQueue.currentItem()?.key === `${context.courseId}:${context.classId}`) {
+            void runQueue({ resumeExisting: true });
+        }
         return;
     }
 
@@ -365,6 +717,8 @@ async function bootstrap({ restored = false } = {}) {
         const panel = ui.showQuestionPanel({
             title: route.startsWith('exam') ? '考试参考答案' : '作业参考答案',
             showAutoNext: route === 'exam',
+            showClipboard: ['work', 'exam'].includes(route),
+            onClipboardToggle: enabled => clipboard?.update(enabled),
             onConnect: () => ui.requestApiToken(),
             onRefresh: () => bank.refreshBalance({ force: true }),
             onAiToggle: enabled => settings.set('doAI', enabled),

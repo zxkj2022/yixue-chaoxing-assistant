@@ -6,7 +6,10 @@ const ERROR_INTERVAL = 15 * 60000;
 // Keep metadata delimiters split: script marketplaces may rewrite every full block.
 const MANIFEST_OPEN = '// ==' + 'UserScript==';
 const MANIFEST_CLOSE = '// ==/' + 'UserScript==';
-const legacyName = '易学·超星学习通助手[AI答题][一键启动][最小化运行]';
+const legacyNames = [
+    '易学网课助手｜超星学习通·知到智慧树｜全能题库·章节任务辅助',
+    '易学·超星学习通助手[AI答题][一键启动][最小化运行]',
+];
 function parseVersion(value) {
     if (typeof value !== 'string' || !/^\d{1,9}(?:\.\d{1,9}){0,3}$/.test(value)) throw new Error('更新清单版本号无效');
     return value.split('.').map(Number);
@@ -29,7 +32,7 @@ function readManifest(source) {
         if (matches.length !== 1) throw new Error('脚本更新清单字段无效');
         return matches[0][1].trim();
     };
-    if (![metadata.name, legacyName].includes(field('name')) || field('namespace') !== metadata.namespace) throw new Error('更新清单不属于易学助手');
+    if (![metadata.name, ...legacyNames].includes(field('name')) || field('namespace') !== metadata.namespace) throw new Error('更新清单不属于易学助手');
     const version = field('version'); parseVersion(version);
     return version;
 }
