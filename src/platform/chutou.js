@@ -152,18 +152,18 @@ function createChutouAdapter({ document, window = document?.defaultView, setting
                             },
                         });
                         reported++;
-                        log(`出头科技：已完成章节上报「${ch.Title || ch.Name || ch.ID}」（${dur}s）。`, 'success');
+                        log(`出头科技：已完成章节学习「${ch.Title || ch.Name || ch.ID}」（${dur}s）。`, 'success');
                         if (reportGapMs > 0) await wait(reportGapMs, ctrl.signal);
                     }
                 }
                 if (running && !ctrl.signal.aborted) {
                     status = 'finished';
                     running = false;
-                    log(`出头科技：协议学习已完成，本次共上报 ${reported} 个未完成章节。`, 'success');
+                    log(`出头科技：课程学习已完成，本次共完成 ${reported} 个未完成章节。`, 'success');
                     publish();
                 }
             } catch (error) {
-                if (error?.name !== 'AbortError') log('出头科技协议刷课异常：' + (error?.message || error), 'warning');
+                if (error?.name !== 'AbortError') log('出头科技学习进度同步异常：' + (error?.message || error), 'warning');
                 status = 'stopped';
                 running = false;
                 publish();
@@ -179,7 +179,7 @@ function createChutouAdapter({ document, window = document?.defaultView, setting
             },
             pause(v = true) { paused = Boolean(v); status = paused ? 'paused' : 'playing'; publish(); },
             resume() { paused = false; if (!running) this.start(); else { status = 'playing'; publish(); } },
-            next() { log('出头科技：协议引擎正自动顺序遍历所有未完成章节。'); },
+            next() { log('出头科技：正在自动顺序推进所有未完成章节。'); },
             stop() { running = false; paused = false; status = 'stopped'; ctrl?.abort(abortError()); publish(); },
             destroy() { this.stop(); },
             snapshot: () => ({ id: 'chutou', name: '出头科技', status, running, paused }),

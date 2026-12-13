@@ -3963,18 +3963,18 @@ function createChutouAdapter({ document, window = document?.defaultView, setting
                             },
                         });
                         reported++;
-                        log(`出头科技：已完成章节上报「${ch.Title || ch.Name || ch.ID}」（${dur}s）。`, 'success');
+                        log(`出头科技：已完成章节学习「${ch.Title || ch.Name || ch.ID}」（${dur}s）。`, 'success');
                         if (reportGapMs > 0) await wait(reportGapMs, ctrl.signal);
                     }
                 }
                 if (running && !ctrl.signal.aborted) {
                     status = 'finished';
                     running = false;
-                    log(`出头科技：协议学习已完成，本次共上报 ${reported} 个未完成章节。`, 'success');
+                    log(`出头科技：课程学习已完成，本次共完成 ${reported} 个未完成章节。`, 'success');
                     publish();
                 }
             } catch (error) {
-                if (error?.name !== 'AbortError') log('出头科技协议刷课异常：' + (error?.message || error), 'warning');
+                if (error?.name !== 'AbortError') log('出头科技学习进度同步异常：' + (error?.message || error), 'warning');
                 status = 'stopped';
                 running = false;
                 publish();
@@ -3990,7 +3990,7 @@ function createChutouAdapter({ document, window = document?.defaultView, setting
             },
             pause(v = true) { paused = Boolean(v); status = paused ? 'paused' : 'playing'; publish(); },
             resume() { paused = false; if (!running) this.start(); else { status = 'playing'; publish(); } },
-            next() { log('出头科技：协议引擎正自动顺序遍历所有未完成章节。'); },
+            next() { log('出头科技：正在自动顺序推进所有未完成章节。'); },
             stop() { running = false; paused = false; status = 'stopped'; ctrl?.abort(abortError()); publish(); },
             destroy() { this.stop(); },
             snapshot: () => ({ id: 'chutou', name: '出头科技', status, running, paused }),
@@ -5595,7 +5595,7 @@ function createQingshuAdapter({ document, window = document?.defaultView, settin
                 });
                 const recordId = begin?.data && typeof begin.data === 'object' ? (begin.data.recordId || begin.data.id) : begin?.data;
                 if (!recordId) throw new Error(begin?.message || '青书未返回学习记录号');
-                log(`青书学堂：已开启协议学习记录（${ctx.nodeId}，recordId=${recordId}）。`);
+                log(`青书学堂：已开始当前节学习（${ctx.nodeId}）。`);
 
                 let pos = 0;
                 while (running && !ctrl.signal.aborted && pos < totalSeconds) {
@@ -5608,16 +5608,16 @@ function createQingshuAdapter({ document, window = document?.defaultView, settin
                         method: 'POST',
                         multipart: { recordId: String(recordId), end: done ? 'true' : 'false', position: String(pos), timeOutConfirm: 'true' },
                     });
-                    log(`青书学堂：协议心跳已上报（${pos}/${totalSeconds} 秒）。`);
+                    log(`青书学堂：学习进度已同步（${pos}/${totalSeconds} 秒）。`);
                 }
                 if (running && !ctrl.signal.aborted) {
                     status = 'finished';
                     running = false;
-                    log('青书学堂：当前节协议学习上报完成。', 'success');
+                    log('青书学堂：当前节学习已完成。', 'success');
                     publish();
                 }
             } catch (error) {
-                if (error?.name !== 'AbortError') log('青书学堂协议上报异常：' + (error?.message || error), 'warning');
+                if (error?.name !== 'AbortError') log('青书学堂学习进度同步异常：' + (error?.message || error), 'warning');
                 status = 'stopped';
                 running = false;
                 publish();
@@ -5633,7 +5633,7 @@ function createQingshuAdapter({ document, window = document?.defaultView, settin
             },
             pause(v = true) { paused = Boolean(v); status = paused ? 'paused' : 'playing'; publish(); },
             resume() { paused = false; if (!running) this.start(); else { status = 'playing'; publish(); } },
-            next() { log('青书学堂：协议模式正在按当前节上报，如需换节请切换目录或加入多课队列。'); },
+            next() { log('青书学堂：当前正在推进本节学习，如需换节请切换目录或加入多课队列。'); },
             stop() { running = false; paused = false; status = 'stopped'; ctrl?.abort(abortError()); publish(); },
             destroy() { this.stop(); },
             snapshot: () => ({ id: 'qingshu', name: '青书学堂', status, running, paused }),
@@ -11455,7 +11455,7 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
     let queueCardElement = null;
     if (queueConfig?.queue) {
         const queue = queueConfig.queue;
-        const queueCard = card('多课队列连刷', '同控制台协议依次执行');
+        const queueCard = card('多课队列连刷', '同控制台按序自动执行');
         queueCard.element.classList.add('yixue-queue-card');
         queueCardElement = queueCard.element;
         const queueList = element(document, 'div', { id: 'yixue-queue-list', className: 'yixue-queue-list' });

@@ -117,7 +117,7 @@ function createQingshuAdapter({ document, window = document?.defaultView, settin
                 });
                 const recordId = begin?.data && typeof begin.data === 'object' ? (begin.data.recordId || begin.data.id) : begin?.data;
                 if (!recordId) throw new Error(begin?.message || '青书未返回学习记录号');
-                log(`青书学堂：已开启协议学习记录（${ctx.nodeId}，recordId=${recordId}）。`);
+                log(`青书学堂：已开始当前节学习（${ctx.nodeId}）。`);
 
                 let pos = 0;
                 while (running && !ctrl.signal.aborted && pos < totalSeconds) {
@@ -130,16 +130,16 @@ function createQingshuAdapter({ document, window = document?.defaultView, settin
                         method: 'POST',
                         multipart: { recordId: String(recordId), end: done ? 'true' : 'false', position: String(pos), timeOutConfirm: 'true' },
                     });
-                    log(`青书学堂：协议心跳已上报（${pos}/${totalSeconds} 秒）。`);
+                    log(`青书学堂：学习进度已同步（${pos}/${totalSeconds} 秒）。`);
                 }
                 if (running && !ctrl.signal.aborted) {
                     status = 'finished';
                     running = false;
-                    log('青书学堂：当前节协议学习上报完成。', 'success');
+                    log('青书学堂：当前节学习已完成。', 'success');
                     publish();
                 }
             } catch (error) {
-                if (error?.name !== 'AbortError') log('青书学堂协议上报异常：' + (error?.message || error), 'warning');
+                if (error?.name !== 'AbortError') log('青书学堂学习进度同步异常：' + (error?.message || error), 'warning');
                 status = 'stopped';
                 running = false;
                 publish();
@@ -155,7 +155,7 @@ function createQingshuAdapter({ document, window = document?.defaultView, settin
             },
             pause(v = true) { paused = Boolean(v); status = paused ? 'paused' : 'playing'; publish(); },
             resume() { paused = false; if (!running) this.start(); else { status = 'playing'; publish(); } },
-            next() { log('青书学堂：协议模式正在按当前节上报，如需换节请切换目录或加入多课队列。'); },
+            next() { log('青书学堂：当前正在推进本节学习，如需换节请切换目录或加入多课队列。'); },
             stop() { running = false; paused = false; status = 'stopped'; ctrl?.abort(abortError()); publish(); },
             destroy() { this.stop(); },
             snapshot: () => ({ id: 'qingshu', name: '青书学堂', status, running, paused }),

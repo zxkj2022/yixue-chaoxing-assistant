@@ -206,7 +206,7 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
     let queueCardElement = null;
     if (queueConfig?.queue) {
         const queue = queueConfig.queue;
-        const queueCard = card('多课队列连刷', '同控制台协议依次执行');
+        const queueCard = card('多课队列连刷', '同控制台按序自动执行');
         queueCard.element.classList.add('yixue-queue-card');
         queueCardElement = queueCard.element;
         const queueList = element(document, 'div', { id: 'yixue-queue-list', className: 'yixue-queue-list' });
