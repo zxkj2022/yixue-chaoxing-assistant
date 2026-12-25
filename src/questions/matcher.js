@@ -1,25 +1,91 @@
 'use strict';
 
 const TYPE_NAMES = ['single', 'multiple', 'fill', 'judge', 'answer'];
+const EXACT_TYPE_ALIASES = Object.freeze({
+    '0': 'single', single: 'single', choice: 'single', 单选题: 'single', 单选: 'single', 单项选择题: 'single', 单项选择: 'single',
+    '1': 'multiple', multiple: 'multiple', multi: 'multiple', 多选题: 'multiple', 多选: 'multiple', 多项选择题: 'multiple', 多项选择: 'multiple', 不定项: 'multiple', 不定项选择: 'multiple', 不定项选择题: 'multiple',
+    '2': 'fill', '8': 'fill', '9': 'fill', '10': 'fill', fill: 'fill', completion: 'fill', blank: 'fill', 'fill-in-the-blank': 'fill', 填空题: 'fill', 填空: 'fill', 填空客观题: 'fill',
+    '3': 'judge', judge: 'judge', judgement: 'judge', judgment: 'judge', truefalse: 'judge', true_false: 'judge', tf: 'judge', 判断题: 'judge', 判断: 'judge', 是非题: 'judge', 是非: 'judge',
+    '4': 'answer', '5': 'answer', '6': 'answer', '7': 'answer', answer: 'answer', short: 'answer', short_answer: 'answer', essay: 'answer', subjective: 'answer', qa: 'answer',
+    简答题: 'answer', 简答: 'answer', 问答题: 'answer', 问答: 'answer', 论述题: 'answer', 论述: 'answer', 名词解释: 'answer',
+    计算题: 'answer', 计算: 'answer', 作文题: 'answer', 作文: 'answer', 主观题: 'answer', 主观: 'answer',
+    分录题: 'answer', 分录: 'answer', 资料题: 'answer', 资料: 'answer', 分析题: 'answer', 其他题: 'answer', 其它题: 'answer', 其他: 'answer', 其它: 'answer',
+    '11': 'matching', matching: 'matching', 连线题: 'matching', 连线: 'matching', 匹配题: 'matching',
+    '14': 'cloze', cloze: 'cloze', 完形填空: 'cloze', 完型填空: 'cloze',
+    '15': 'reading', reading: 'reading', 阅读理解: 'reading',
+});
+
+const EDITOR_NOISE_RE = /^(?:填写答案|请输入答案|作答区|答题区)\s*(?:段落|字体|字号|arial|\d+px|点击上传|\[媒体\]|上传附件|插入图片|公式)*|(?:段落\s*arial\s*\d+px|点击上传\s*x?\s*\[媒体\]|\[媒体\]\s*$)/i;
+const EDITOR_NOISE_COMPACT = new Set(['填写答案', '请输入答案', '作答区', '答题区', '点击上传', '[媒体]', '段落arial16px', '上传附件']);
+
+function isEditorNoiseText(value) {
+    const text = String(value ?? '').replace(/[\u200b\u200c\u200d\ufeff]/g, '').trim();
+    if (!text) return false;
+    const compact = text.replace(/\s+/g, '').toLowerCase();
+    if (EDITOR_NOISE_COMPACT.has(compact)) return true;
+    return EDITOR_NOISE_RE.test(text) && /段落|arial|点击上传|\[媒体\]|填写答案|请输入答案|上传附件/i.test(text);
+}
 
 function normalizeType(value) {
     const text = String(value ?? '').trim().toLowerCase();
-    if (/^[0-4]$/.test(text)) return TYPE_NAMES[Number(text)];
-    if (/^[5-7]$/.test(text)) return 'answer';
-    if (/^(?:8|9|10)$/.test(text)) return 'fill';
-    if (text === '11') return 'matching';
-    if (text === '14') return 'cloze';
-    if (text === '15') return 'reading';
-    if ([...TYPE_NAMES, 'matching', 'cloze', 'reading'].includes(text)) return text;
-    if (/连线|匹配题/.test(text)) return 'matching';
+    if (!text) return 'unknown';
+    if (Object.hasOwn(EXACT_TYPE_ALIASES, text)) return EXACT_TYPE_ALIASES[text];
+    if (/连线题?|匹配题/.test(text)) return 'matching';
     if (/完形填空|完型填空/.test(text)) return 'cloze';
     if (/阅读理解/.test(text)) return 'reading';
-    if (/多选|多项/.test(text)) return 'multiple';
-    if (/单选|单项/.test(text)) return 'single';
-    if (/判断|是非/.test(text)) return 'judge';
-    if (/填空/.test(text)) return 'fill';
-    if (/简答|问答|论述|计算|名词解释|分析题|主观题/.test(text)) return 'answer';
+    if (/不定项(?:选择题?)?|多选题?|多项/.test(text)) return 'multiple';
+    if (/单选题?|单项/.test(text)) return 'single';
+    if (/判断题?|是非题?/.test(text)) return 'judge';
+    if (/填空(?:客观)?题?/.test(text)) return 'fill';
+    if (/简答题?|问答题?|论述题?|计算题?|名词解释|作文题|分录题|资料题|分析题|主观题|其他题|其它题/.test(text)) return 'answer';
     return 'unknown';
+}
+
+const SUB_TYPE_PATTERNS = [
+    [/名词解释/, '名词解释'],
+    [/论述题?/, '论述题'],
+    [/计算题?/, '计算题'],
+    [/简答题?/, '简答题'],
+    [/问答题?/, '问答题'],
+    [/作文题?/, '作文题'],
+    [/分录题?/, '分录题'],
+    [/资料题?/, '资料题'],
+    [/连线题?/, '连线题'],
+    [/不定项(?:选择题?)?/, '不定项'],
+    [/分析题/, '分析题'],
+    [/[其其]他题?|其它题?/, '其他题'],
+];
+
+function matchSubTypeLabel(text) {
+    const raw = String(text ?? '').trim();
+    if (!raw) return '';
+    for (const [pattern, label] of SUB_TYPE_PATTERNS) {
+        if (pattern.test(raw)) return label;
+    }
+    return '';
+}
+
+function extractSubTypeLabel(typeText, titleText) {
+    const fromType = matchSubTypeLabel(typeText);
+    if (fromType) return fromType;
+    const rawTitle = String(titleText ?? '').trim();
+    if (!rawTitle) return '';
+    const leading = rawTitle
+        .replace(/^\s*(?:⚑\s*)?(?:已)?标记\s+/u, '')
+        .replace(/^\s*(?:第\s*[\d一二三四五六七八九十百零〇]+\s*题\s*[:：.、]?|[（(【[]?\s*[\d一二三四五六七八九十百零〇]+\s*[）)】\].、．:：])\s*/, '')
+        .match(/^\s*[（(【[]\s*([^）)】\]]{2,20})\s*[）)】\]]/);
+    if (!leading) return '';
+    return matchSubTypeLabel(leading[1]);
+}
+
+function formatQueryTitle(title, subType) {
+    const clean = String(title ?? '').trim();
+    const label = String(subType ?? '').trim();
+    if (!clean || !label) return clean;
+    if (/^[（(【[]\s*(?:名词解释|论述题?|计算题?|简答题?|问答题?|作文题?|分录题?|资料题?|连线题?|不定项(?:选择题?)?|分析题|其他题?|其它题?)\s*[）)】\]]/.test(clean)) {
+        return clean;
+    }
+    return `【${label}】${clean}`;
 }
 
 function stripOptionLabel(value) {
@@ -103,6 +169,27 @@ function normalizeBooleanOptions(question) {
     });
     if (parsed.some(option => !option) || parsed[0].truth === parsed[1].truth || parsed[0].letter === parsed[1].letter) return null;
     return parsed;
+}
+
+function dedupeDirtyJudgeOptions(items, type = 'unknown') {
+    if (!Array.isArray(items) || items.length <= 2) return items || [];
+    const normalized = normalizeType(type);
+    if (!['judge', 'single', 'unknown'].includes(normalized)) return items;
+    const textOf = item => typeof item === 'string' ? item : String(item?.text ?? '');
+    const semantic = items.filter(item => !/^[A-Z][.、:)]?$/i.test(textOf(item).normalize('NFKC').trim()));
+    if (semantic.length !== 2) return items;
+    const parsed = semantic.map(item => parseBooleanOption(textOf(item)));
+    if (parsed.every(Boolean) && parsed[0].truth !== parsed[1].truth) return semantic;
+    return items;
+}
+
+function cleanScrapedOptions(rawOptions, type = 'unknown') {
+    const normalized = normalizeType(type);
+    if (normalized === 'fill' || normalized === 'answer') return [];
+    const list = (Array.isArray(rawOptions) ? rawOptions : [])
+        .map(item => String(item ?? '').replace(/[\u200b\u200c\u200d\ufeff]/g, '').trim())
+        .filter(text => text && !isEditorNoiseText(text));
+    return dedupeDirtyJudgeOptions(list, normalized);
 }
 
 function isBooleanChoice(question) {
@@ -218,4 +305,8 @@ function matchAnswer(question, answer, { answerFormat = 'text' } = {}) {
     return { matched: true, indices, values: [] };
 }
 
-module.exports = { matchAnswer, normalizeText, normalizeType, splitAnswer, splitFillAnswer, stripOptionLabel, booleanValue, isBooleanChoice, normalizeBooleanOptions };
+module.exports = {
+    matchAnswer, normalizeText, normalizeType, splitAnswer, splitFillAnswer, stripOptionLabel,
+    booleanValue, isBooleanChoice, normalizeBooleanOptions,
+    isEditorNoiseText, dedupeDirtyJudgeOptions, cleanScrapedOptions, extractSubTypeLabel, formatQueryTitle,
+};

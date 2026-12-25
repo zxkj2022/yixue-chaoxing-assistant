@@ -92,8 +92,11 @@ function createQuestionWorkflow({ bank, settings, transport, unsafeWindow, answe
             onQuestionProgress?.({ index: qIndex, total: questions.length, id: question.id, status: 'searching', title: question.title, options: question.options, answer: '', analysis: '', element: question.element });
 
             const apiType = isBooleanChoice(question) ? 'judge'
+                : question.type === 'matching' ? 'answer'
                 : ['single', 'multiple', 'fill', 'judge', 'answer'].includes(question.type) ? question.type
                 : 'unknown';
+            const queryTitle = question.queryTitle || question.title;
+            const queryOptions = ['fill', 'answer'].includes(apiType) ? [] : question.options.slice();
 
             const cooldown = lastQueryEndedAt === null ? 0 : Math.max(0, queryDelay - (now() - lastQueryEndedAt));
             if (cooldown) {
@@ -110,7 +113,7 @@ function createQuestionWorkflow({ bank, settings, transport, unsafeWindow, answe
             try {
                 const ai = useAi ?? settings?.get?.('doAI', true) ?? true;
                 response = await bank.search({
-                    title: question.title, options: question.options.slice(), type: apiType, use_ai: ai === true,
+                    title: queryTitle, options: queryOptions, type: apiType, use_ai: ai === true,
                 }, {
                     signal,
                     onTimeoutRetry: ms => log('题目 ' + question.id + '：题库查询超时，' + ms / 1000 + ' 秒后重试本题，沿用原请求标识。'),
@@ -125,7 +128,7 @@ function createQuestionWorkflow({ bank, settings, transport, unsafeWindow, answe
                 const analysis = typeof response?.analysis === 'string' ? response.analysis : '';
                 const isAi = response?.metadata?.is_ai === true || response?.msg === 'ai';
                 if (successful) {
-                    answerCache?.save?.({ title: question.title, options: question.options, type: apiType, answer, answer_format: answerFormat, analysis, is_ai: isAi });
+                    answerCache?.save?.({ title: question.title, options: queryOptions, type: apiType, answer, answer_format: answerFormat, analysis, is_ai: isAi, saved: response?.metadata?.saved });
                 }
                 const matched = successful ? matchAnswer(question, answer, { answerFormat }) : { matched: false, reason: response?.reason || 'not-found' };
                 const outcome = matched.matched && apply ? await applyAnswerAsync(question, answer, { unsafeWindow, answerFormat }) : { ...matched, applied: false };

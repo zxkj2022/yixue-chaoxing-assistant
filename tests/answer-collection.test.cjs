@@ -83,9 +83,11 @@ test('Zhihuishu and modern exam review containers expose reusable answer text', 
     const items = await collect(zhihuishu);
     assert.equal(items[0].answer, '乙');
     assert.equal(items[0].analysis, '乙符合条件');
-    const modern = '<div class="noSplitBx"><div class="type_tit">简答题</div><h3 class="mark_name">1. 说明原理</h3><div class="mark_answer">参考答案：标准论述正文</div></div>';
+    const modern = '<div class="noSplitBx"><div class="type_tit">简答题</div><h3 class="mark_name">1. 说明原理</h3><div class="stem_answer"><div>填写答案 段落arial16px点击上传x [媒体]</div></div><div class="mark_answer">参考答案：标准论述正文</div></div>';
     const essay = await collect(modern);
     assert.equal(essay[0].type, 'answer');
+    assert.equal(essay[0].title, '【简答题】说明原理');
+    assert.deepEqual(essay[0].options, []);
     assert.equal(essay[0].answer, '标准论述正文');
 });
 

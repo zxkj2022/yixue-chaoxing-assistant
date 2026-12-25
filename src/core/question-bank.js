@@ -5,6 +5,33 @@ const SEARCH_TIMEOUT_MS = 150000;
 const AI_SEARCH_TIMEOUT_MS = 180000;
 const SEARCH_RETRY_DELAY_MS = 5000;
 const SEARCH_RETRY_TIMEOUT_MS = 30000;
+const SEARCH_CONFLICT_RETRY_MS = 1500;
+const SEARCH_RATE_LIMIT_BASE_MS = 2000;
+const SEARCH_MAX_RETRIES = 2;
+const DELIVERED_CACHE_LIMIT = 200;
+const BANK_TYPE_ALIASES = Object.freeze({
+    '0': 'single', single: 'single', choice: 'single', 单选题: 'single', 单选: 'single',
+    '1': 'multiple', multiple: 'multiple', multi: 'multiple', 多选题: 'multiple', 多选: 'multiple', 不定项: 'multiple', 不定项选择: 'multiple', 不定项选择题: 'multiple',
+    '2': 'fill', '8': 'fill', '9': 'fill', '10': 'fill', fill: 'fill', completion: 'fill', blank: 'fill', 'fill-in-the-blank': 'fill', 填空题: 'fill', 填空: 'fill', 填空客观题: 'fill',
+    '3': 'judge', judge: 'judge', judgement: 'judge', judgment: 'judge', truefalse: 'judge', true_false: 'judge', tf: 'judge', 判断题: 'judge', 判断: 'judge',
+    '4': 'answer', '5': 'answer', '6': 'answer', '7': 'answer', answer: 'answer', short: 'answer', short_answer: 'answer', essay: 'answer', subjective: 'answer', qa: 'answer',
+    简答题: 'answer', 简答: 'answer', 问答题: 'answer', 问答: 'answer', 论述题: 'answer', 论述: 'answer', 名词解释: 'answer',
+    计算题: 'answer', 计算: 'answer', 作文题: 'answer', 作文: 'answer', 主观题: 'answer', 主观: 'answer',
+    连线题: 'answer', 连线: 'answer', 分录题: 'answer', 分录: 'answer', 资料题: 'answer', 资料: 'answer', 其他题: 'answer', 其它题: 'answer', 其他: 'answer', 其它: 'answer',
+});
+const EDITOR_NOISE_RE = /^(?:填写答案|请输入答案|作答区|答题区)\s*(?:段落|字体|字号|arial|\d+px|点击上传|\[媒体\]|上传附件|插入图片|公式)*|(?:段落\s*arial\s*\d+px|点击上传\s*x?\s*\[媒体\]|\[媒体\]\s*$)/i;
+const EDITOR_NOISE_COMPACT = new Set(['填写答案', '请输入答案', '作答区', '答题区', '点击上传', '[媒体]', '段落arial16px', '上传附件']);
+const cleanBankOptions = (rawOptions, type, toText) => {
+    if (type === 'fill' || type === 'answer') return [];
+    return rawOptions
+        .map(value => toText(value).replace(/[\u200b\u200c\u200d\ufeff]/g, '').trim())
+        .filter(text => {
+            if (!text) return false;
+            const compact = text.replace(/\s+/g, '').toLowerCase();
+            if (EDITOR_NOISE_COMPACT.has(compact)) return false;
+            return !(EDITOR_NOISE_RE.test(text) && /段落|arial|点击上传|\[媒体\]|填写答案|请输入答案|上传附件/i.test(text));
+        });
+};
 // Standalone transport: the page code below consumes a normalized answer string.
 function createQuestionBankClient({ request, getValue, setValue, toText = value => String(value ?? ''), now = () => Date.now() }) {
     const defaultBase = 'https://api.sanzwk.com';
@@ -12,6 +39,11 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
     const canonicalBase = value => value === legacyBase ? defaultBase : value;
     const tokenKey = 'shenchanranToken';
     const pendingKey = 'yixuePendingSearches';
+    const deliveredCache = new Map();
+    const rememberDelivered = (key, value) => {
+        if (deliveredCache.size >= DELIVERED_CACHE_LIMIT) deliveredCache.delete(deliveredCache.keys().next().value);
+        deliveredCache.set(key, value);
+    };
     let blocked = null;
     let usage = '尚未查询题目';
     let balance = null, balanceError = '', balanceIdentity = '', balanceEpoch = 0;
@@ -50,6 +82,7 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
         if (value !== getToken()) {
             setValue(pendingKey, {});
             setValue('yixueTokenRevision', uuid());
+            deliveredCache.clear();
             clearCollection();
             usage = '尚未查询题目';
             resetBalance();
@@ -242,13 +275,14 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
         flight.promise = jsonRequest('/api/v1/balance', { token, timeout: 10000 }).then(response => {
             if (flight.epoch !== balanceEpoch || identity !== currentBalanceIdentity()) return;
             const data = response.body?.data;
+            const memberUntil = data?.member_until ?? 0;
             const valid = response.status === 200 && response.body?.code === 'OK' && response.body.cost === 0 && data &&
                 Number.isSafeInteger(data.points) && data.points >= 0 && typeof data.member === 'boolean' &&
-                Number.isFinite(data.member_until) && data.member_until >= 0 && data.member_until <= 8640000000000 &&
+                Number.isFinite(memberUntil) && memberUntil >= 0 && memberUntil <= 8640000000000 &&
                 Number.isSafeInteger(data.daily_limit) && data.daily_limit >= 0 &&
                 Number.isSafeInteger(data.daily_remaining) && data.daily_remaining >= 0 && data.daily_remaining <= data.daily_limit;
             if (valid) {
-                balance = { points: data.points, member: data.member, member_until: data.member_until, daily_limit: data.daily_limit, daily_remaining: data.daily_remaining };
+                balance = { points: data.points, member: data.member, member_until: memberUntil, daily_limit: data.daily_limit, daily_remaining: data.daily_remaining };
                 if (data.member && Number.isInteger(data.vip_level) && data.vip_level >= 1 && data.vip_level <= 3) balance.vip_level = data.vip_level;
                 if (typeof data.plan_name === 'string') balance.plan_name = data.plan_name.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 80);
                 balanceUpdatedAt = now(); balanceError = '';
@@ -283,14 +317,17 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
         if (blocked) return blocked;
         const token = getToken();
         if (!token) return failure('请先设置新版搜题 Token。', true);
-        const aliases = { '0': 'single', '1': 'multiple', '2': 'fill', '3': 'judge', '4': 'answer', '5': 'answer', '6': 'answer', '7': 'answer', '8': 'fill', '9': 'fill', '10': 'fill', '单选题': 'single', '多选题': 'multiple', '填空题': 'fill', '判断题': 'judge', '简答题': 'answer', '名词解释': 'answer', '论述题': 'answer', '计算题': 'answer', true_false: 'judge', judgement: 'judge', judgment: 'judge', completion: 'fill', 'fill-in-the-blank': 'fill' };
-        const type = aliases[input.type] || input.type;
-        const options = Array.isArray(input.options) ? input.options : typeof input.options === 'string' ? input.options.split(/\r?\n/) : [];
+        const rawType = toText(input.type).trim().toLowerCase();
+        const type = Object.hasOwn(BANK_TYPE_ALIASES, rawType) ? BANK_TYPE_ALIASES[rawType] : 'unknown';
+        const rawOptions = Array.isArray(input.options) ? input.options : typeof input.options === 'string' ? input.options.split(/\r?\n/) : [];
         const query = {
-            title: toText(input.title).trim(), options: options.map(toText).map(value => value.trim()).filter(Boolean),
-            type: ['single', 'multiple', 'fill', 'judge', 'answer', 'unknown'].includes(type) ? type : 'unknown',
+            title: toText(input.title).trim(),
+            options: cleanBankOptions(rawOptions, type, toText),
+            type,
             use_ai: input.use_ai === true,
         };
+        const aiModel = typeof input.ai_model === 'string' ? input.ai_model.trim() : '';
+        if (query.use_ai && aiModel) query.ai_model = aiModel;
         if (!query.title || query.title.length > 5000 || query.options.length > 30 || query.options.some(value => value.length > 2000)) return failure('题干或选项超出题库接口限制。');
         let revision = getValue('yixueTokenRevision', '');
         if (!revision) { revision = uuid(); setValue('yixueTokenRevision', revision); }
@@ -318,14 +355,29 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
             return response;
         };
         let response = await sendSearch(query.use_ai ? AI_SEARCH_TIMEOUT_MS : SEARCH_TIMEOUT_MS);
-        if (response.reason === 'timeout' && sameAccount()) {
-            onTimeoutRetry?.(SEARCH_RETRY_DELAY_MS);
-            await delay(SEARCH_RETRY_DELAY_MS, signal);
-            if (sameAccount()) {
-                if (blocked) return blocked;
-                if (readPendingKey(getValue(pendingKey, {})[identity]) !== idempotencyKey) return failure('原请求的状态已有更新，请核对现有查询结果。');
-                response = await sendSearch(SEARCH_RETRY_TIMEOUT_MS);
+        let timeoutRetried = false;
+        for (let retry = 0; retry < SEARCH_MAX_RETRIES && sameAccount(); ) {
+            let waitMs = 0;
+            let retryTimeout = query.use_ai ? AI_SEARCH_TIMEOUT_MS : SEARCH_TIMEOUT_MS;
+            if (response.reason === 'timeout' && !timeoutRetried) {
+                timeoutRetried = true;
+                waitMs = SEARCH_RETRY_DELAY_MS;
+                retryTimeout = SEARCH_RETRY_TIMEOUT_MS;
+                onTimeoutRetry?.(waitMs);
+            } else if (response.status === 409) {
+                retry++;
+                waitMs = SEARCH_CONFLICT_RETRY_MS;
+            } else if (response.status === 429) {
+                waitMs = SEARCH_RATE_LIMIT_BASE_MS * (2 ** retry) + Math.floor(Math.random() * 600);
+                retry++;
+            } else {
+                break;
             }
+            await delay(waitMs, signal);
+            if (!sameAccount()) break;
+            if (blocked) return blocked;
+            if (readPendingKey(getValue(pendingKey, {})[identity]) !== idempotencyKey) return failure('原请求的状态已有更新，请核对现有查询结果。');
+            response = await sendSearch(retryTimeout);
         }
         if (!sameAccount()) {
             return failure('题库账户已更换，已忽略旧账户的查询结果；请重新启动查询。', true);
@@ -351,6 +403,11 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
             blocked = fail('题库协议版本不匹配，请更新脚本或联系题库管理员；请求标识已保留。', true, 'protocol-mismatch');
             return blocked;
         }
+        if (body.code === 'ALREADY_DELIVERED') {
+            forget();
+            const cached = deliveredCache.get(idempotencyKey);
+            if (cached) return { ...cached };
+        }
         if (body.code !== 'OK') {
             if (['NOT_FOUND', 'UPSTREAM_ERROR', 'ALREADY_DELIVERED', 'INTERRUPTED'].includes(body.code)) forget();
             const fee = metadata.cost === 0 ? '本次未扣额度' : '本次扣费状态未确认，请到题库网站核对';
@@ -369,7 +426,18 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
         if (!['text', 'letters'].includes(answerFormat)) return fail('题库返回了暂不支持的答案格式，请更新脚本；请求标识已保留。', false, 'unsupported-answer-format');
         forget();
         usage = metadata.cost !== undefined ? `本次消耗：${metadata.cost} ${metadata.bucket === 'member' ? '次会员额度' : '积分'}` : '额度请到题库网站查看';
-        return { code: 1, data: answerFormat === 'letters' ? answer.answer : answer.answer.replaceAll('###', '#!#'), answer_format: answerFormat, msg: metadata.is_ai === true ? 'ai' : '', cost: metadata.cost, bucket: metadata.bucket, analysis: typeof answer.analysis === 'string' ? answer.analysis : '', metadata };
+        const result = {
+            code: 1,
+            data: answerFormat === 'letters' || query.type === 'answer' ? answer.answer : answer.answer.replaceAll('###', '#!#'),
+            answer_format: answerFormat,
+            msg: metadata.is_ai === true ? 'ai' : '',
+            cost: metadata.cost,
+            bucket: metadata.bucket,
+            analysis: typeof answer.analysis === 'string' ? answer.analysis : '',
+            metadata,
+        };
+        rememberDelivered(idempotencyKey, result);
+        return result;
     };
     return {
         base, routeState, website: () => legacyBase, getToken, setToken, isValidToken, search, usageLabel: () => usage, resume: () => { blocked = null; },

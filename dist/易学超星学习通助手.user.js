@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name          超星学习通｜知到智慧树 免费网课助手 - 易学 网课助手｜自动答题｜免费搜题｜全能刷课｜海量题库
 // @namespace     易学团队
-// @version       1.2.1
+// @version       1.2.2
 // @description   超星学习通、知到智慧树免费网课助手（刷课脚本）：自动刷课、自动答题、视频倍速、多课队列连刷、人脸/验证码智能提醒、解除复制粘贴限制，题库 + AI 双引擎支持免费搜题与智能填答。同时支持雨课堂、中国大学MOOC、智慧职教、学堂在线、U校园、WE Learn、青书学堂、出头科技、国家开放大学、安全微伴、优学院（ulearning.cn）、酷学院（coolcollege.cn）、网梯（webtrn.cn）、蓝墨云班课、景德镇艺术职业学院（o-learn.cn）、绎通云、山东专技、西财在线、成都职业培训网络学院、华医网（91huayi.com）、举名教育（jumingedu.com）、河南继续医学教育（henanyixue.com）｜超星字体加密解析｜严格域名白名单零外部依赖
 // @author        三街网络
 // @copyright     2026 三街网络，保留所有权利
@@ -157,6 +157,33 @@ const SEARCH_TIMEOUT_MS = 150000;
 const AI_SEARCH_TIMEOUT_MS = 180000;
 const SEARCH_RETRY_DELAY_MS = 5000;
 const SEARCH_RETRY_TIMEOUT_MS = 30000;
+const SEARCH_CONFLICT_RETRY_MS = 1500;
+const SEARCH_RATE_LIMIT_BASE_MS = 2000;
+const SEARCH_MAX_RETRIES = 2;
+const DELIVERED_CACHE_LIMIT = 200;
+const BANK_TYPE_ALIASES = Object.freeze({
+    '0': 'single', single: 'single', choice: 'single', 单选题: 'single', 单选: 'single',
+    '1': 'multiple', multiple: 'multiple', multi: 'multiple', 多选题: 'multiple', 多选: 'multiple', 不定项: 'multiple', 不定项选择: 'multiple', 不定项选择题: 'multiple',
+    '2': 'fill', '8': 'fill', '9': 'fill', '10': 'fill', fill: 'fill', completion: 'fill', blank: 'fill', 'fill-in-the-blank': 'fill', 填空题: 'fill', 填空: 'fill', 填空客观题: 'fill',
+    '3': 'judge', judge: 'judge', judgement: 'judge', judgment: 'judge', truefalse: 'judge', true_false: 'judge', tf: 'judge', 判断题: 'judge', 判断: 'judge',
+    '4': 'answer', '5': 'answer', '6': 'answer', '7': 'answer', answer: 'answer', short: 'answer', short_answer: 'answer', essay: 'answer', subjective: 'answer', qa: 'answer',
+    简答题: 'answer', 简答: 'answer', 问答题: 'answer', 问答: 'answer', 论述题: 'answer', 论述: 'answer', 名词解释: 'answer',
+    计算题: 'answer', 计算: 'answer', 作文题: 'answer', 作文: 'answer', 主观题: 'answer', 主观: 'answer',
+    连线题: 'answer', 连线: 'answer', 分录题: 'answer', 分录: 'answer', 资料题: 'answer', 资料: 'answer', 其他题: 'answer', 其它题: 'answer', 其他: 'answer', 其它: 'answer',
+});
+const EDITOR_NOISE_RE = /^(?:填写答案|请输入答案|作答区|答题区)\s*(?:段落|字体|字号|arial|\d+px|点击上传|\[媒体\]|上传附件|插入图片|公式)*|(?:段落\s*arial\s*\d+px|点击上传\s*x?\s*\[媒体\]|\[媒体\]\s*$)/i;
+const EDITOR_NOISE_COMPACT = new Set(['填写答案', '请输入答案', '作答区', '答题区', '点击上传', '[媒体]', '段落arial16px', '上传附件']);
+const cleanBankOptions = (rawOptions, type, toText) => {
+    if (type === 'fill' || type === 'answer') return [];
+    return rawOptions
+        .map(value => toText(value).replace(/[\u200b\u200c\u200d\ufeff]/g, '').trim())
+        .filter(text => {
+            if (!text) return false;
+            const compact = text.replace(/\s+/g, '').toLowerCase();
+            if (EDITOR_NOISE_COMPACT.has(compact)) return false;
+            return !(EDITOR_NOISE_RE.test(text) && /段落|arial|点击上传|\[媒体\]|填写答案|请输入答案|上传附件/i.test(text));
+        });
+};
 // Standalone transport: the page code below consumes a normalized answer string.
 function createQuestionBankClient({ request, getValue, setValue, toText = value => String(value ?? ''), now = () => Date.now() }) {
     const defaultBase = 'https://api.sanzwk.com';
@@ -164,6 +191,11 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
     const canonicalBase = value => value === legacyBase ? defaultBase : value;
     const tokenKey = 'shenchanranToken';
     const pendingKey = 'yixuePendingSearches';
+    const deliveredCache = new Map();
+    const rememberDelivered = (key, value) => {
+        if (deliveredCache.size >= DELIVERED_CACHE_LIMIT) deliveredCache.delete(deliveredCache.keys().next().value);
+        deliveredCache.set(key, value);
+    };
     let blocked = null;
     let usage = '尚未查询题目';
     let balance = null, balanceError = '', balanceIdentity = '', balanceEpoch = 0;
@@ -202,6 +234,7 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
         if (value !== getToken()) {
             setValue(pendingKey, {});
             setValue('yixueTokenRevision', uuid());
+            deliveredCache.clear();
             clearCollection();
             usage = '尚未查询题目';
             resetBalance();
@@ -394,13 +427,14 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
         flight.promise = jsonRequest('/api/v1/balance', { token, timeout: 10000 }).then(response => {
             if (flight.epoch !== balanceEpoch || identity !== currentBalanceIdentity()) return;
             const data = response.body?.data;
+            const memberUntil = data?.member_until ?? 0;
             const valid = response.status === 200 && response.body?.code === 'OK' && response.body.cost === 0 && data &&
                 Number.isSafeInteger(data.points) && data.points >= 0 && typeof data.member === 'boolean' &&
-                Number.isFinite(data.member_until) && data.member_until >= 0 && data.member_until <= 8640000000000 &&
+                Number.isFinite(memberUntil) && memberUntil >= 0 && memberUntil <= 8640000000000 &&
                 Number.isSafeInteger(data.daily_limit) && data.daily_limit >= 0 &&
                 Number.isSafeInteger(data.daily_remaining) && data.daily_remaining >= 0 && data.daily_remaining <= data.daily_limit;
             if (valid) {
-                balance = { points: data.points, member: data.member, member_until: data.member_until, daily_limit: data.daily_limit, daily_remaining: data.daily_remaining };
+                balance = { points: data.points, member: data.member, member_until: memberUntil, daily_limit: data.daily_limit, daily_remaining: data.daily_remaining };
                 if (data.member && Number.isInteger(data.vip_level) && data.vip_level >= 1 && data.vip_level <= 3) balance.vip_level = data.vip_level;
                 if (typeof data.plan_name === 'string') balance.plan_name = data.plan_name.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 80);
                 balanceUpdatedAt = now(); balanceError = '';
@@ -435,14 +469,17 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
         if (blocked) return blocked;
         const token = getToken();
         if (!token) return failure('请先设置新版搜题 Token。', true);
-        const aliases = { '0': 'single', '1': 'multiple', '2': 'fill', '3': 'judge', '4': 'answer', '5': 'answer', '6': 'answer', '7': 'answer', '8': 'fill', '9': 'fill', '10': 'fill', '单选题': 'single', '多选题': 'multiple', '填空题': 'fill', '判断题': 'judge', '简答题': 'answer', '名词解释': 'answer', '论述题': 'answer', '计算题': 'answer', true_false: 'judge', judgement: 'judge', judgment: 'judge', completion: 'fill', 'fill-in-the-blank': 'fill' };
-        const type = aliases[input.type] || input.type;
-        const options = Array.isArray(input.options) ? input.options : typeof input.options === 'string' ? input.options.split(/\r?\n/) : [];
+        const rawType = toText(input.type).trim().toLowerCase();
+        const type = Object.hasOwn(BANK_TYPE_ALIASES, rawType) ? BANK_TYPE_ALIASES[rawType] : 'unknown';
+        const rawOptions = Array.isArray(input.options) ? input.options : typeof input.options === 'string' ? input.options.split(/\r?\n/) : [];
         const query = {
-            title: toText(input.title).trim(), options: options.map(toText).map(value => value.trim()).filter(Boolean),
-            type: ['single', 'multiple', 'fill', 'judge', 'answer', 'unknown'].includes(type) ? type : 'unknown',
+            title: toText(input.title).trim(),
+            options: cleanBankOptions(rawOptions, type, toText),
+            type,
             use_ai: input.use_ai === true,
         };
+        const aiModel = typeof input.ai_model === 'string' ? input.ai_model.trim() : '';
+        if (query.use_ai && aiModel) query.ai_model = aiModel;
         if (!query.title || query.title.length > 5000 || query.options.length > 30 || query.options.some(value => value.length > 2000)) return failure('题干或选项超出题库接口限制。');
         let revision = getValue('yixueTokenRevision', '');
         if (!revision) { revision = uuid(); setValue('yixueTokenRevision', revision); }
@@ -470,14 +507,29 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
             return response;
         };
         let response = await sendSearch(query.use_ai ? AI_SEARCH_TIMEOUT_MS : SEARCH_TIMEOUT_MS);
-        if (response.reason === 'timeout' && sameAccount()) {
-            onTimeoutRetry?.(SEARCH_RETRY_DELAY_MS);
-            await delay(SEARCH_RETRY_DELAY_MS, signal);
-            if (sameAccount()) {
-                if (blocked) return blocked;
-                if (readPendingKey(getValue(pendingKey, {})[identity]) !== idempotencyKey) return failure('原请求的状态已有更新，请核对现有查询结果。');
-                response = await sendSearch(SEARCH_RETRY_TIMEOUT_MS);
+        let timeoutRetried = false;
+        for (let retry = 0; retry < SEARCH_MAX_RETRIES && sameAccount(); ) {
+            let waitMs = 0;
+            let retryTimeout = query.use_ai ? AI_SEARCH_TIMEOUT_MS : SEARCH_TIMEOUT_MS;
+            if (response.reason === 'timeout' && !timeoutRetried) {
+                timeoutRetried = true;
+                waitMs = SEARCH_RETRY_DELAY_MS;
+                retryTimeout = SEARCH_RETRY_TIMEOUT_MS;
+                onTimeoutRetry?.(waitMs);
+            } else if (response.status === 409) {
+                retry++;
+                waitMs = SEARCH_CONFLICT_RETRY_MS;
+            } else if (response.status === 429) {
+                waitMs = SEARCH_RATE_LIMIT_BASE_MS * (2 ** retry) + Math.floor(Math.random() * 600);
+                retry++;
+            } else {
+                break;
             }
+            await delay(waitMs, signal);
+            if (!sameAccount()) break;
+            if (blocked) return blocked;
+            if (readPendingKey(getValue(pendingKey, {})[identity]) !== idempotencyKey) return failure('原请求的状态已有更新，请核对现有查询结果。');
+            response = await sendSearch(retryTimeout);
         }
         if (!sameAccount()) {
             return failure('题库账户已更换，已忽略旧账户的查询结果；请重新启动查询。', true);
@@ -503,6 +555,11 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
             blocked = fail('题库协议版本不匹配，请更新脚本或联系题库管理员；请求标识已保留。', true, 'protocol-mismatch');
             return blocked;
         }
+        if (body.code === 'ALREADY_DELIVERED') {
+            forget();
+            const cached = deliveredCache.get(idempotencyKey);
+            if (cached) return { ...cached };
+        }
         if (body.code !== 'OK') {
             if (['NOT_FOUND', 'UPSTREAM_ERROR', 'ALREADY_DELIVERED', 'INTERRUPTED'].includes(body.code)) forget();
             const fee = metadata.cost === 0 ? '本次未扣额度' : '本次扣费状态未确认，请到题库网站核对';
@@ -521,7 +578,18 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
         if (!['text', 'letters'].includes(answerFormat)) return fail('题库返回了暂不支持的答案格式，请更新脚本；请求标识已保留。', false, 'unsupported-answer-format');
         forget();
         usage = metadata.cost !== undefined ? `本次消耗：${metadata.cost} ${metadata.bucket === 'member' ? '次会员额度' : '积分'}` : '额度请到题库网站查看';
-        return { code: 1, data: answerFormat === 'letters' ? answer.answer : answer.answer.replaceAll('###', '#!#'), answer_format: answerFormat, msg: metadata.is_ai === true ? 'ai' : '', cost: metadata.cost, bucket: metadata.bucket, analysis: typeof answer.analysis === 'string' ? answer.analysis : '', metadata };
+        const result = {
+            code: 1,
+            data: answerFormat === 'letters' || query.type === 'answer' ? answer.answer : answer.answer.replaceAll('###', '#!#'),
+            answer_format: answerFormat,
+            msg: metadata.is_ai === true ? 'ai' : '',
+            cost: metadata.cost,
+            bucket: metadata.bucket,
+            analysis: typeof answer.analysis === 'string' ? answer.analysis : '',
+            metadata,
+        };
+        rememberDelivered(idempotencyKey, result);
+        return result;
     };
     return {
         base, routeState, website: () => legacyBase, getToken, setToken, isValidToken, search, usageLabel: () => usage, resume: () => { blocked = null; },
@@ -599,26 +667,40 @@ function createCollection({ bank, store, collect, document, hostname, now = () =
         tail = task;
         return task;
     }
+    const editorNoiseRe = /^(?:填写答案|请输入答案|作答区|答题区)\s*(?:段落|字体|字号|arial|\d+px|点击上传|\[媒体\]|上传附件|插入图片|公式)*|(?:段落\s*arial\s*\d+px|点击上传\s*x?\s*\[媒体\]|\[媒体\]\s*$)/i;
+    const editorNoiseCompact = new Set(['填写答案', '请输入答案', '作答区', '答题区', '点击上传', '[媒体]', '段落arial16px', '上传附件']);
+    const cleanCollectionOptions = (options, type) => {
+        if (type === 'fill' || type === 'answer') return [];
+        return options.map(value => String(value ?? '').replace(/[\u200b\u200c\u200d\ufeff]/g, '').trim()).filter(text => {
+            if (!text) return false;
+            const compact = text.replace(/\s+/g, '').toLowerCase();
+            if (editorNoiseCompact.has(compact)) return false;
+            return !(editorNoiseRe.test(text) && /段落|arial|点击上传|\[媒体\]|填写答案|请输入答案|上传附件/i.test(text));
+        });
+    };
     function send(target = document) {
         if (controller.signal.aborted || !bank.getToken()) return Promise.resolve();
         const sourceHost = target.location?.hostname || hostname;
         // Snapshot before queuing: a paginated exam may change its DOM while uploading.
-        const questions = collect(target).filter(item => typeof item.title === 'string' && item.title.trim() && item.title.length <= 5000 && Array.isArray(item.options) && item.options.length <= 50).map(item => ({
-            title: item.title, options: item.options.map(String), type: String(item.type || 'unknown').slice(0, 40),
-            ...(['published', 'graded_correct'].includes(item.answer_source) && item.answer_format === 'text' && typeof item.answer === 'string' && item.answer.trim() && item.answer.length <= 10000
-                ? { answer: item.answer.trim(), answer_format: 'text', answer_source: item.answer_source, analysis: typeof item.analysis === 'string' ? item.analysis.trim().slice(0, 20000) : '' } : {}),
-            ...(item.assets?.length ? { assets: item.assets.slice(0, 20).flatMap(asset => {
-                const alt = String(asset.alt || '').slice(0, 300);
-                if (asset.kind === 'formula' && typeof asset.formula === 'string') return [{ kind: 'formula', formula: asset.formula.slice(0, 2000), alt }];
-                if (asset.kind !== 'image') return [];
-                try {
-                    const url = new URL(asset.url);
-                    if (url.protocol !== 'https:' || url.username || url.password || !(url.hostname === sourceHost || /\.(?:chaoxing\.com|xueyinonline\.com)$/.test(url.hostname))) return [];
-                    url.search = ''; url.hash = '';
-                    return url.href.length <= 2000 ? [{ kind: 'image', url: url.href, alt }] : [];
-                } catch { return []; }
-            }) } : {}),
-        }));
+        const questions = collect(target).filter(item => typeof item.title === 'string' && item.title.trim() && item.title.length <= 5000 && Array.isArray(item.options) && item.options.length <= 50).map(item => {
+            const type = String(item.type || 'unknown').slice(0, 40);
+            return {
+                title: item.title, options: cleanCollectionOptions(item.options, type), type,
+                ...(['published', 'graded_correct'].includes(item.answer_source) && item.answer_format === 'text' && typeof item.answer === 'string' && item.answer.trim() && item.answer.length <= 10000
+                    ? { answer: item.answer.trim(), answer_format: 'text', answer_source: item.answer_source, analysis: typeof item.analysis === 'string' ? item.analysis.trim().slice(0, 20000) : '' } : {}),
+                ...(item.assets?.length ? { assets: item.assets.slice(0, 20).flatMap(asset => {
+                    const alt = String(asset.alt || '').slice(0, 300);
+                    if (asset.kind === 'formula' && typeof asset.formula === 'string') return [{ kind: 'formula', formula: asset.formula.slice(0, 2000), alt }];
+                    if (asset.kind !== 'image') return [];
+                    try {
+                        const url = new URL(asset.url);
+                        if (url.protocol !== 'https:' || url.username || url.password || !(url.hostname === sourceHost || /\.(?:chaoxing\.com|xueyinonline\.com)$/.test(url.hostname))) return [];
+                        url.search = ''; url.hash = '';
+                        return url.href.length <= 2000 ? [{ kind: 'image', url: url.href, alt }] : [];
+                    } catch { return []; }
+                }) } : {}),
+            };
+        });
         const tasks = [];
         for (let index = 0; index < questions.length; index += 100) {
             const batch = questions.slice(index, index + 100);
@@ -1605,8 +1687,8 @@ function createAnswerCache({ store, now = Date.now } = {}) {
         lookup(question) {
             const key = cacheKey(question);
             if (!key) return null;
-            // 按 API 协议 §5：仅正文答案（text）可免重查复用，字母答案依赖选项顺序不得本地复用
-            const hit = readAll().find(record => record.key === key && record.answer_format === 'text' && record.answer.trim());
+            // 按协议要求：仅已保存（saved !== false）且为正文答案（text）可免重查复用
+            const hit = readAll().find(record => record.key === key && record.answer_format === 'text' && record.saved !== false && record.answer.trim());
             return hit ? { ...hit } : null;
         },
         save(entry) {
@@ -1622,6 +1704,7 @@ function createAnswerCache({ store, now = Date.now } = {}) {
                 answer_format: entry.answer_format === 'letters' ? 'letters' : 'text',
                 analysis: typeof entry.analysis === 'string' ? entry.analysis.slice(0, 2000) : '',
                 is_ai: entry.is_ai === true,
+                saved: entry.saved !== false,
                 createdAt: now(),
             };
             const list = readAll().filter(item => item.key !== key);
@@ -3431,7 +3514,7 @@ module.exports = { createUpdateChecker, readManifest, compareVersions };
 module.exports = {
     "name": "超星学习通｜知到智慧树 免费网课助手 - 易学 网课助手｜自动答题｜免费搜题｜全能刷课｜海量题库",
     "namespace": "易学团队",
-    "version": "1.2.1",
+    "version": "1.2.2",
     "description": "超星学习通、知到智慧树免费网课助手（刷课脚本）：自动刷课、自动答题、视频倍速、多课队列连刷、人脸/验证码智能提醒、解除复制粘贴限制，题库 + AI 双引擎支持免费搜题与智能填答。同时支持雨课堂、中国大学MOOC、智慧职教、学堂在线、U校园、WE Learn、青书学堂、出头科技、国家开放大学、安全微伴、优学院（ulearning.cn）、酷学院（coolcollege.cn）、网梯（webtrn.cn）、蓝墨云班课、景德镇艺术职业学院（o-learn.cn）、绎通云、山东专技、西财在线、成都职业培训网络学院、华医网（91huayi.com）、举名教育（jumingedu.com）、河南继续医学教育（henanyixue.com）｜超星字体加密解析｜严格域名白名单零外部依赖",
     "author": "三街网络",
     "copyright": "2026 三街网络，保留所有权利",
@@ -6312,7 +6395,7 @@ module.exports = {
 "platform/universal-quiz.js": function (module, exports, require) {
 'use strict';
 
-const { normalizeType, stripOptionLabel, matchAnswer, isBooleanChoice, normalizeBooleanOptions } = require('../questions/matcher');
+const { normalizeType, stripOptionLabel, matchAnswer, isBooleanChoice, normalizeBooleanOptions, isEditorNoiseText, dedupeDirtyJudgeOptions, extractSubTypeLabel, formatQueryTitle } = require('../questions/matcher');
 const { applyAnswerAsync } = require('../questions/writer');
 const { visibleText, cleanTitle } = require('../questions/reader');
 const { delay, abortError } = require('../core/primitives');
@@ -6385,9 +6468,12 @@ function fillUeditorIframe(element, value, unsafeWindow) {
     const body = element?.tagName === 'IFRAME' ? element.contentDocument?.body : element?.querySelector?.('iframe')?.contentDocument?.body;
     if (body) {
         const doc = body.ownerDocument;
-        const p = doc.createElement('p');
-        p.textContent = String(value ?? '');
-        body.replaceChildren(p);
+        const lines = String(value ?? '').split(/\r?\n/);
+        body.replaceChildren(...lines.map(line => {
+            const p = doc.createElement('p');
+            p.textContent = line;
+            return p;
+        }));
         const view = doc.defaultView;
         if (view?.Event) {
             body.dispatchEvent(new view.Event('input', { bubbles: true }));
@@ -6460,9 +6546,10 @@ function readProfileQuestions(document, profile) {
         let type = normalizeType(rawType);
         if (type === 'unknown') type = normalizeType(titleRaw);
 
-        const optEls = queryAllDedup(root, profile.options);
-        const choices = [];
+        const optEls = ['fill', 'answer'].includes(type) ? [] : queryAllDedup(root, profile.options);
+        const rawChoices = [];
         optEls.forEach((el, optIdx) => {
+            if (el.closest('.edui-editor,.edui-toolbar,.ql-toolbar,.tox-toolbar,.tox-tinymce')) return;
             const input = el.matches('input[type="radio"],input[type="checkbox"]') ? el : el.querySelector('input[type="radio"],input[type="checkbox"]');
             const textNode = queryFirst(el, profile.optionText) || el;
             const rawOpt = visibleText(textNode, { excludeMarkers: true }) || visibleText(el, { excludeMarkers: true });
@@ -6471,11 +6558,11 @@ function readProfileQuestions(document, profile) {
             const parts = profile.splitMergedOptions ? splitMergedOptionText(rawOpt) : [stripOptionLabel(rawOpt)];
             if (parts.length > 1 && typeof parts[0] === 'object') {
                 parts.forEach(part => {
-                    choices.push({ index: choices.length, letter: part.letter, text: part.text, element: el, input });
+                    if (part.text && !isEditorNoiseText(part.text)) rawChoices.push({ index: rawChoices.length, letter: part.letter, text: part.text, element: el, input });
                 });
             } else {
                 const text = typeof parts[0] === 'string' ? parts[0] : stripOptionLabel(rawOpt);
-                if (text) choices.push({ index: choices.length, letter, text, element: el, input });
+                if (text && !isEditorNoiseText(text)) rawChoices.push({ index: rawChoices.length, letter, text, element: el, input });
             }
         });
 
@@ -6489,12 +6576,14 @@ function readProfileQuestions(document, profile) {
             return { kind, element: el, id: el.id || '' };
         });
 
+        let choices = dedupeDirtyJudgeOptions(rawChoices, type).map((choice, i) => ({ ...choice, index: i }));
         if (type === 'unknown' && choices.length) {
             type = root.querySelector('input[type="checkbox"],.el-checkbox,.ivu-checkbox,.ant-checkbox-input,[role="checkbox"]') ? 'multiple' : 'single';
         }
         if (type === 'unknown' && fields.length) {
             type = fields.some(f => f.kind === 'quill' || f.kind === 'tinymce' || f.kind === 'ueditor' || f.element.tagName === 'TEXTAREA') ? 'answer' : 'fill';
         }
+        if (['fill', 'answer'].includes(type)) choices = [];
 
         const booleanOptions = normalizeBooleanOptions({ type, choices });
         if (booleanOptions) {
@@ -6504,13 +6593,17 @@ function readProfileQuestions(document, profile) {
             });
         }
 
+        const subType = extractSubTypeLabel(rawType, titleRaw) || (type === 'matching' ? '连线题' : '');
+        const queryTitle = formatQueryTitle(title, subType);
         const encryptedFont = typeof profile.isEncrypted === 'function' ? Boolean(profile.isEncrypted(root)) : false;
         const id = root.dataset?.questionId || root.id || `${profile.id || 'q'}-${idx + 1}`;
         return {
             id,
             title,
+            subType,
+            queryTitle,
             type,
-            options: choices.map(c => c.text),
+            options: ['fill', 'answer'].includes(type) ? [] : choices.map(c => c.text),
             choices,
             fields,
             matchingBoxes: [],
@@ -6593,11 +6686,13 @@ function createUniversalQuiz({
                 catch (err) { if (signal?.aborted || err?.name === 'AbortError') { stopped = true; break; } throw err; }
             }
             const apiType = isBooleanChoice(q) ? 'judge'
+                : q.type === 'matching' ? 'answer'
                 : ['single', 'multiple', 'fill', 'judge', 'answer'].includes(q.type) ? q.type : 'unknown';
-            const queryTitle = q.promptTitle || q.title;
+            const queryTitle = q.promptTitle || q.queryTitle || q.title;
+            const queryOptions = ['fill', 'answer'].includes(apiType) ? [] : q.options.slice();
             const useAi = settings?.get?.('doAI', true) !== false;
             try {
-                const res = await bank.search({ title: queryTitle, options: q.options.slice(), type: apiType, use_ai: useAi }, { signal });
+                const res = await bank.search({ title: queryTitle, options: queryOptions, type: apiType, use_ai: useAi }, { signal });
                 lastQueryAt = now();
                 if (signal?.aborted) { stopped = true; break; }
                 const ok = Number(res?.code) === 1;
@@ -6605,7 +6700,7 @@ function createUniversalQuiz({
                 const answerFormat = res?.answer_format || 'text';
                 const analysis = typeof res?.analysis === 'string' ? res.analysis : '';
                 const isAi = res?.metadata?.is_ai === true || res?.msg === 'ai';
-                if (ok) answerCache?.save?.({ title: q.title, options: q.options, type: apiType, answer, answer_format: answerFormat, analysis, is_ai: isAi });
+                if (ok) answerCache?.save?.({ title: q.title, options: queryOptions, type: apiType, answer, answer_format: answerFormat, analysis, is_ai: isAi, saved: res?.metadata?.saved });
                 let outcome;
                 if (!ok) {
                     outcome = { matched: false, applied: false, reason: res?.reason || 'not-found' };
@@ -8760,8 +8855,11 @@ function createQuestionWorkflow({ bank, settings, transport, unsafeWindow, answe
             onQuestionProgress?.({ index: qIndex, total: questions.length, id: question.id, status: 'searching', title: question.title, options: question.options, answer: '', analysis: '', element: question.element });
 
             const apiType = isBooleanChoice(question) ? 'judge'
+                : question.type === 'matching' ? 'answer'
                 : ['single', 'multiple', 'fill', 'judge', 'answer'].includes(question.type) ? question.type
                 : 'unknown';
+            const queryTitle = question.queryTitle || question.title;
+            const queryOptions = ['fill', 'answer'].includes(apiType) ? [] : question.options.slice();
 
             const cooldown = lastQueryEndedAt === null ? 0 : Math.max(0, queryDelay - (now() - lastQueryEndedAt));
             if (cooldown) {
@@ -8778,7 +8876,7 @@ function createQuestionWorkflow({ bank, settings, transport, unsafeWindow, answe
             try {
                 const ai = useAi ?? settings?.get?.('doAI', true) ?? true;
                 response = await bank.search({
-                    title: question.title, options: question.options.slice(), type: apiType, use_ai: ai === true,
+                    title: queryTitle, options: queryOptions, type: apiType, use_ai: ai === true,
                 }, {
                     signal,
                     onTimeoutRetry: ms => log('题目 ' + question.id + '：题库查询超时，' + ms / 1000 + ' 秒后重试本题，沿用原请求标识。'),
@@ -8793,7 +8891,7 @@ function createQuestionWorkflow({ bank, settings, transport, unsafeWindow, answe
                 const analysis = typeof response?.analysis === 'string' ? response.analysis : '';
                 const isAi = response?.metadata?.is_ai === true || response?.msg === 'ai';
                 if (successful) {
-                    answerCache?.save?.({ title: question.title, options: question.options, type: apiType, answer, answer_format: answerFormat, analysis, is_ai: isAi });
+                    answerCache?.save?.({ title: question.title, options: queryOptions, type: apiType, answer, answer_format: answerFormat, analysis, is_ai: isAi, saved: response?.metadata?.saved });
                 }
                 const matched = successful ? matchAnswer(question, answer, { answerFormat }) : { matched: false, reason: response?.reason || 'not-found' };
                 const outcome = matched.matched && apply ? await applyAnswerAsync(question, answer, { unsafeWindow, answerFormat }) : { ...matched, applied: false };
@@ -8849,25 +8947,91 @@ module.exports = { createQuestionWorkflow, readQuestions, applyAnswer, applyAnsw
 'use strict';
 
 const TYPE_NAMES = ['single', 'multiple', 'fill', 'judge', 'answer'];
+const EXACT_TYPE_ALIASES = Object.freeze({
+    '0': 'single', single: 'single', choice: 'single', 单选题: 'single', 单选: 'single', 单项选择题: 'single', 单项选择: 'single',
+    '1': 'multiple', multiple: 'multiple', multi: 'multiple', 多选题: 'multiple', 多选: 'multiple', 多项选择题: 'multiple', 多项选择: 'multiple', 不定项: 'multiple', 不定项选择: 'multiple', 不定项选择题: 'multiple',
+    '2': 'fill', '8': 'fill', '9': 'fill', '10': 'fill', fill: 'fill', completion: 'fill', blank: 'fill', 'fill-in-the-blank': 'fill', 填空题: 'fill', 填空: 'fill', 填空客观题: 'fill',
+    '3': 'judge', judge: 'judge', judgement: 'judge', judgment: 'judge', truefalse: 'judge', true_false: 'judge', tf: 'judge', 判断题: 'judge', 判断: 'judge', 是非题: 'judge', 是非: 'judge',
+    '4': 'answer', '5': 'answer', '6': 'answer', '7': 'answer', answer: 'answer', short: 'answer', short_answer: 'answer', essay: 'answer', subjective: 'answer', qa: 'answer',
+    简答题: 'answer', 简答: 'answer', 问答题: 'answer', 问答: 'answer', 论述题: 'answer', 论述: 'answer', 名词解释: 'answer',
+    计算题: 'answer', 计算: 'answer', 作文题: 'answer', 作文: 'answer', 主观题: 'answer', 主观: 'answer',
+    分录题: 'answer', 分录: 'answer', 资料题: 'answer', 资料: 'answer', 分析题: 'answer', 其他题: 'answer', 其它题: 'answer', 其他: 'answer', 其它: 'answer',
+    '11': 'matching', matching: 'matching', 连线题: 'matching', 连线: 'matching', 匹配题: 'matching',
+    '14': 'cloze', cloze: 'cloze', 完形填空: 'cloze', 完型填空: 'cloze',
+    '15': 'reading', reading: 'reading', 阅读理解: 'reading',
+});
+
+const EDITOR_NOISE_RE = /^(?:填写答案|请输入答案|作答区|答题区)\s*(?:段落|字体|字号|arial|\d+px|点击上传|\[媒体\]|上传附件|插入图片|公式)*|(?:段落\s*arial\s*\d+px|点击上传\s*x?\s*\[媒体\]|\[媒体\]\s*$)/i;
+const EDITOR_NOISE_COMPACT = new Set(['填写答案', '请输入答案', '作答区', '答题区', '点击上传', '[媒体]', '段落arial16px', '上传附件']);
+
+function isEditorNoiseText(value) {
+    const text = String(value ?? '').replace(/[\u200b\u200c\u200d\ufeff]/g, '').trim();
+    if (!text) return false;
+    const compact = text.replace(/\s+/g, '').toLowerCase();
+    if (EDITOR_NOISE_COMPACT.has(compact)) return true;
+    return EDITOR_NOISE_RE.test(text) && /段落|arial|点击上传|\[媒体\]|填写答案|请输入答案|上传附件/i.test(text);
+}
 
 function normalizeType(value) {
     const text = String(value ?? '').trim().toLowerCase();
-    if (/^[0-4]$/.test(text)) return TYPE_NAMES[Number(text)];
-    if (/^[5-7]$/.test(text)) return 'answer';
-    if (/^(?:8|9|10)$/.test(text)) return 'fill';
-    if (text === '11') return 'matching';
-    if (text === '14') return 'cloze';
-    if (text === '15') return 'reading';
-    if ([...TYPE_NAMES, 'matching', 'cloze', 'reading'].includes(text)) return text;
-    if (/连线|匹配题/.test(text)) return 'matching';
+    if (!text) return 'unknown';
+    if (Object.hasOwn(EXACT_TYPE_ALIASES, text)) return EXACT_TYPE_ALIASES[text];
+    if (/连线题?|匹配题/.test(text)) return 'matching';
     if (/完形填空|完型填空/.test(text)) return 'cloze';
     if (/阅读理解/.test(text)) return 'reading';
-    if (/多选|多项/.test(text)) return 'multiple';
-    if (/单选|单项/.test(text)) return 'single';
-    if (/判断|是非/.test(text)) return 'judge';
-    if (/填空/.test(text)) return 'fill';
-    if (/简答|问答|论述|计算|名词解释|分析题|主观题/.test(text)) return 'answer';
+    if (/不定项(?:选择题?)?|多选题?|多项/.test(text)) return 'multiple';
+    if (/单选题?|单项/.test(text)) return 'single';
+    if (/判断题?|是非题?/.test(text)) return 'judge';
+    if (/填空(?:客观)?题?/.test(text)) return 'fill';
+    if (/简答题?|问答题?|论述题?|计算题?|名词解释|作文题|分录题|资料题|分析题|主观题|其他题|其它题/.test(text)) return 'answer';
     return 'unknown';
+}
+
+const SUB_TYPE_PATTERNS = [
+    [/名词解释/, '名词解释'],
+    [/论述题?/, '论述题'],
+    [/计算题?/, '计算题'],
+    [/简答题?/, '简答题'],
+    [/问答题?/, '问答题'],
+    [/作文题?/, '作文题'],
+    [/分录题?/, '分录题'],
+    [/资料题?/, '资料题'],
+    [/连线题?/, '连线题'],
+    [/不定项(?:选择题?)?/, '不定项'],
+    [/分析题/, '分析题'],
+    [/[其其]他题?|其它题?/, '其他题'],
+];
+
+function matchSubTypeLabel(text) {
+    const raw = String(text ?? '').trim();
+    if (!raw) return '';
+    for (const [pattern, label] of SUB_TYPE_PATTERNS) {
+        if (pattern.test(raw)) return label;
+    }
+    return '';
+}
+
+function extractSubTypeLabel(typeText, titleText) {
+    const fromType = matchSubTypeLabel(typeText);
+    if (fromType) return fromType;
+    const rawTitle = String(titleText ?? '').trim();
+    if (!rawTitle) return '';
+    const leading = rawTitle
+        .replace(/^\s*(?:⚑\s*)?(?:已)?标记\s+/u, '')
+        .replace(/^\s*(?:第\s*[\d一二三四五六七八九十百零〇]+\s*题\s*[:：.、]?|[（(【[]?\s*[\d一二三四五六七八九十百零〇]+\s*[）)】\].、．:：])\s*/, '')
+        .match(/^\s*[（(【[]\s*([^）)】\]]{2,20})\s*[）)】\]]/);
+    if (!leading) return '';
+    return matchSubTypeLabel(leading[1]);
+}
+
+function formatQueryTitle(title, subType) {
+    const clean = String(title ?? '').trim();
+    const label = String(subType ?? '').trim();
+    if (!clean || !label) return clean;
+    if (/^[（(【[]\s*(?:名词解释|论述题?|计算题?|简答题?|问答题?|作文题?|分录题?|资料题?|连线题?|不定项(?:选择题?)?|分析题|其他题?|其它题?)\s*[）)】\]]/.test(clean)) {
+        return clean;
+    }
+    return `【${label}】${clean}`;
 }
 
 function stripOptionLabel(value) {
@@ -8951,6 +9115,27 @@ function normalizeBooleanOptions(question) {
     });
     if (parsed.some(option => !option) || parsed[0].truth === parsed[1].truth || parsed[0].letter === parsed[1].letter) return null;
     return parsed;
+}
+
+function dedupeDirtyJudgeOptions(items, type = 'unknown') {
+    if (!Array.isArray(items) || items.length <= 2) return items || [];
+    const normalized = normalizeType(type);
+    if (!['judge', 'single', 'unknown'].includes(normalized)) return items;
+    const textOf = item => typeof item === 'string' ? item : String(item?.text ?? '');
+    const semantic = items.filter(item => !/^[A-Z][.、:)]?$/i.test(textOf(item).normalize('NFKC').trim()));
+    if (semantic.length !== 2) return items;
+    const parsed = semantic.map(item => parseBooleanOption(textOf(item)));
+    if (parsed.every(Boolean) && parsed[0].truth !== parsed[1].truth) return semantic;
+    return items;
+}
+
+function cleanScrapedOptions(rawOptions, type = 'unknown') {
+    const normalized = normalizeType(type);
+    if (normalized === 'fill' || normalized === 'answer') return [];
+    const list = (Array.isArray(rawOptions) ? rawOptions : [])
+        .map(item => String(item ?? '').replace(/[\u200b\u200c\u200d\ufeff]/g, '').trim())
+        .filter(text => text && !isEditorNoiseText(text));
+    return dedupeDirtyJudgeOptions(list, normalized);
 }
 
 function isBooleanChoice(question) {
@@ -9066,7 +9251,11 @@ function matchAnswer(question, answer, { answerFormat = 'text' } = {}) {
     return { matched: true, indices, values: [] };
 }
 
-module.exports = { matchAnswer, normalizeText, normalizeType, splitAnswer, splitFillAnswer, stripOptionLabel, booleanValue, isBooleanChoice, normalizeBooleanOptions };
+module.exports = {
+    matchAnswer, normalizeText, normalizeType, splitAnswer, splitFillAnswer, stripOptionLabel,
+    booleanValue, isBooleanChoice, normalizeBooleanOptions,
+    isEditorNoiseText, dedupeDirtyJudgeOptions, cleanScrapedOptions, extractSubTypeLabel, formatQueryTitle,
+};
 },
 
 "questions/navigation.js": function (module, exports, require) {
@@ -9198,7 +9387,7 @@ module.exports = { runQuestionPages, questionFingerprint, nextQuestionButton };
 "questions/reader.js": function (module, exports, require) {
 'use strict';
 
-const { normalizeType, stripOptionLabel, isBooleanChoice, booleanValue, normalizeBooleanOptions } = require('./matcher.js');
+const { normalizeType, stripOptionLabel, isBooleanChoice, booleanValue, normalizeBooleanOptions, isEditorNoiseText, dedupeDirtyJudgeOptions, cleanScrapedOptions, extractSubTypeLabel, formatQueryTitle } = require('./matcher.js');
 const { readCollectedAnswer, hasReviewEvidence } = require('./collection-answer.js');
 const { decodeFontCopy } = require('./font-codec.js');
 
@@ -9366,7 +9555,7 @@ function cleanTitle(value) {
     return String(value || '')
         .replace(/^\s*(?:⚑\s*)?(?:已)?标记\s+/u, '')
         .replace(/^\s*(?:第\s*[\d一二三四五六七八九十百零〇]+\s*题\s*[:：.、]?|[（(【[]?\s*[\d一二三四五六七八九十百零〇]+\s*[）)】\].、．:：])\s*/, '')
-        .replace(/^\s*[（(【[]\s*(?:单选题?|多选题?|判断题?|填空题?|简答题?|名词解释|论述题?|计算题?|连线题?|完形填空|阅读理解)\s*[,，、]?\s*(?:\d+(?:\.\d+)?\s*(?:分|points?))?\s*[）)】\]]\s*/i, '')
+        .replace(/^\s*[（(【[]\s*(?:单选题?|多选题?|不定项(?:选择题?)?|判断题?|是非题?|填空(?:客观)?题?|简答题?|问答题?|名词解释|论述题?|计算题?|作文题?|分录题?|资料题?|分析题|主观题?|其他题?|其它题?|连线题?|完形填空|阅读理解)\s*[,，、]?\s*(?:\d+(?:\.\d+)?\s*(?:分|points?))?\s*[）)】\]]\s*/i, '')
         .replace(/^\s*(?:⚑\s*)?(?:已)?标记\s+/u, '')
         .replace(/\s+(?:⚑\s*)?(?:已)?标记\s*$/u, '')
         .trim();
@@ -9397,43 +9586,48 @@ function optionContainer(input, root) {
     return wrapper && root.contains(wrapper) ? wrapper : input.parentElement;
 }
 
+function sanitizeChoices(choices, type, { keepEmpty = false } = {}) {
+    const filtered = (choices || []).filter(item => item && (keepEmpty || item.text) && !isEditorNoiseText(item.text));
+    return dedupeDirtyJudgeOptions(filtered, type).map((item, index) => ({ ...item, index }));
+}
+
 function readChoices(root, profile, type) {
+    if (['fill', 'answer'].includes(type)) return [];
     if (profile) {
         if (!['single', 'multiple', 'judge'].includes(type) && !(profile.exercise && type === 'unknown')) return [];
         const candidates = Array.from(root.querySelectorAll(profile.options));
-        return candidates.filter(element => !candidates.some(other => other !== element && other.contains(element)))
-            .map((element, index) => ({ index, text: choiceText(element), element, input: element.matches('input[type="radio"],input[type="checkbox"]') ? element : element.querySelector('input[type="radio"],input[type="checkbox"]') }))
-            .filter(item => item.text);
+        return sanitizeChoices(candidates.filter(element => !candidates.some(other => other !== element && other.contains(element)))
+            .map((element, index) => ({ index, text: choiceText(element), element, input: element.matches('input[type="radio"],input[type="checkbox"]') ? element : element.querySelector('input[type="radio"],input[type="checkbox"]') })), type);
     }
     if (root.matches('.questionLi')) {
         const id = root.dataset.questionId || root.getAttribute('data') || root.querySelector('.questionId')?.value;
         const markers = id ? Array.from(root.querySelectorAll('[class]')).filter(element => element.classList.contains('choice' + id)) : [];
-        if (markers.length) return markers.map((element, index) => ({
+        if (markers.length) return sanitizeChoices(markers.map((element, index) => ({
             index, text: choiceText(element.nextElementSibling), element, contentElement: element.nextElementSibling, input: null,
-        })).filter(item => item.text);
+        })), type);
     }
     if (root.matches('.TiMu.newTiMu') && root.querySelector('li[qid]')) {
-        return Array.from(root.querySelectorAll('li[qid]')).map((element, index) => {
+        return sanitizeChoices(Array.from(root.querySelectorAll('li[qid]')).map((element, index) => {
             const contentElement = element.querySelector('.after,.optionCon,.option-content') || element;
             const marker = element.querySelector('.num_option,.num_option_dx,.addMultipleChoice');
             const letter = (marker?.getAttribute('data') || marker?.textContent || '').trim().toUpperCase();
             return { index, text: choiceText(contentElement), letter, element, contentElement, input: null };
-        }).filter(item => item.text);
+        }), type);
     }
     if (root.matches('.Py-mian1')) {
         const marker = root.querySelector('[name^="answertype"],input[id^="answertype"]');
         const expectedId = (marker?.name || marker?.id || '').replace(/^answertype/, '').replace(/\D/g, '');
-        return Array.from(root.querySelectorAll('li.clearfix[id-param]'))
+        return sanitizeChoices(Array.from(root.querySelectorAll('li.clearfix[id-param]'))
             .filter(element => !expectedId || element.getAttribute('id-param').replace(/\D/g, '') === expectedId)
             .map((element, index) => {
             const textNode = element.querySelector('.fl.after,.after,.optionCon,.option-content');
             const text = choiceText(textNode || element);
             const letter = element.querySelector('em[id-param]')?.getAttribute('id-param')?.toUpperCase() || String.fromCharCode(65 + index);
             return { index, text, letter, element, input: null };
-            }).filter(item => item.text);
+            }), type);
     }
     const controls = Array.from(root.querySelectorAll('input[type="radio"],input[type="checkbox"]'));
-    if (controls.length) return controls.map((input, index) => {
+    if (controls.length) return sanitizeChoices(controls.map((input, index) => {
         const element = optionContainer(input, root);
         let text = choiceText(element);
         if (!text && type === 'judge') {
@@ -9441,11 +9635,11 @@ function readChoices(root, profile, type) {
             if (truth !== null) text = truth ? '正确' : '错误';
         }
         return { index, text, element, input };
-    });
-    const candidates = Array.from(root.querySelectorAll('.judgeoption,.answerBg,.answer-item,.question-option,.selectBox,.answer_p,.answerList li,.stem_answer > div,.stem_answer > label,.stem_answer li,ul li'));
-    return candidates.filter(item => !candidates.some(other => other !== item && other.contains(item)))
-        .map((element, index) => ({ index, text: choiceText(element.querySelector('.optionCon,.option-content') || element), element, input: null }))
-        .filter(item => item.text);
+    }), type, { keepEmpty: true });
+    const candidates = Array.from(root.querySelectorAll('.judgeoption,.answerBg,.answer-item,.question-option,.selectBox,.answer_p,.answerList li,.stem_answer > div,.stem_answer > label,.stem_answer li,ul li'))
+        .filter(item => !item.closest('.edui-editor,.edui-toolbar,.ql-toolbar,.tox-toolbar,.tox-tinymce'));
+    return sanitizeChoices(candidates.filter(item => !candidates.some(other => other !== item && other.contains(item)))
+        .map((element, index) => ({ index, text: choiceText(element.querySelector('.optionCon,.option-content') || element), element, input: null })), type);
 }
 
 function readFields(root) {
@@ -9598,8 +9792,11 @@ function readQuestions(document) {
         const typeInput = element.querySelector('[name^="answertype"],input[id^="answertype"]') ||
             (legacyId && Array.from(document.querySelectorAll('input[name]')).find(input => input.name === 'type' + legacyId));
         const titleText = visibleText(titleNode);
-        const typeText = (profile?.type && visibleText(element.querySelector(profile.type))) || typeInput?.value || element.dataset.type || element.querySelector('li[qtype]')?.getAttribute('qtype') || visibleText(element.querySelector('.type_tit'));
+        const profileTypeText = profile?.type ? visibleText(element.querySelector(profile.type)) : '';
+        const badgeTypeText = visibleText(element.querySelector('.type_tit'));
+        const typeText = profileTypeText || typeInput?.value || element.dataset.type || element.querySelector('li[qtype]')?.getAttribute('qtype') || badgeTypeText;
         let type = normalizeType(typeText);
+        if (type === 'unknown') type = normalizeType(badgeTypeText);
         if (type === 'unknown') type = normalizeType(titleText);
         const matchingBoxes = readMatchingBoxes(element);
         if (type === 'unknown' && matchingBoxes.length) type = 'matching';
@@ -9607,13 +9804,14 @@ function readQuestions(document) {
             : element.querySelector('.filling_answer span.saveSingleSelect') ? (type = 'cloze', readCompositeSubs(element, 'cloze'))
             : element.querySelector('.reading_answer span.saveSingleSelect') ? (type = 'reading', readCompositeSubs(element, 'reading'))
             : [];
-        const choices = ['matching', 'cloze', 'reading'].includes(type) ? [] : readChoices(element, profile, type);
+        let choices = ['matching', 'cloze', 'reading', 'fill', 'answer'].includes(type) ? [] : readChoices(element, profile, type);
         const fields = readFields(element);
         if (type === 'unknown' && choices.length) {
             if (element.querySelector('input[type="checkbox"],[role="checkbox"]')) type = 'multiple';
             else if (!profile?.exercise || element.querySelector('input[type="radio"],[role="radio"],.radio')) type = 'single';
         }
         if (type === 'unknown' && fields.length) type = 'fill';
+        if (['fill', 'answer'].includes(type)) choices = [];
         const booleanOptions = normalizeBooleanOptions({ type, choices });
         if (booleanOptions) choices.forEach((choice, index) => {
             choice.text = booleanOptions[index].text;
@@ -9631,6 +9829,8 @@ function readQuestions(document) {
         }
         const title = cleanTitle(titleText);
         if (profile?.exercise && (!title || !['single', 'multiple', 'judge'].includes(type) || !choices.length || /^(?:单选题?|多选题?|判断题?|是非题?|填空题?)$/.test(title))) return [];
+        const subType = extractSubTypeLabel(profileTypeText || badgeTypeText || typeText, titleText) || (type === 'matching' ? '连线题' : '');
+        const queryTitle = formatQueryTitle(title, subType);
         const suffix = (typeInput?.name || typeInput?.id)?.replace(/^(?:answertype|type)/, '') || legacyId || element.id || String(index + 1);
         const host = (element.matches('.Py-mian1') || (element.matches('.TiMu.newTiMu') && element.querySelector('li[qid]'))) ? {
             kind: element.matches('.Py-mian1') ? 'mobile-chapter' : 'modern-chapter',
@@ -9640,10 +9840,11 @@ function readQuestions(document) {
             }) || null,
         } : null;
         const nativeId = (typeInput?.name || typeInput?.id)?.replace(/^(?:answertype|type)/, '') || legacyId || '';
-        const options = type === 'matching'
-            ? Array.from(element.querySelectorAll('.line_answer_ct .firstUlList li, .line_answer_ct .secondUlList li')).map(li => visibleText(li)).filter(Boolean)
-            : choices.map(item => item.text);
-        return title ? [{ id: suffix, nativeId, title, type, options, choices, fields, matchingBoxes, subQuestions, element, assets, host, encryptedFont }] : [];
+        const options = ['fill', 'answer'].includes(type) ? []
+            : type === 'matching'
+                ? Array.from(element.querySelectorAll('.line_answer_ct .firstUlList li, .line_answer_ct .secondUlList li')).map(li => visibleText(li)).filter(Boolean)
+                : choices.map(item => item.text);
+        return title ? [{ id: suffix, nativeId, title, subType, queryTitle, type, options, choices, fields, matchingBoxes, subQuestions, element, assets, host, encryptedFont }] : [];
     });
 }
 
@@ -9653,7 +9854,12 @@ function collectQuestions(document) {
         if (question.encryptedFont) return [];
         const answer = readCollectedAnswer(question);
         if (!answer && !questionsReady([question])) return [];
-        const item = { title: question.title, options: question.options.slice(), type: isBooleanChoice(question) ? 'judge' : question.type };
+        const collectedType = isBooleanChoice(question) ? 'judge' : question.type === 'matching' ? 'answer' : question.type;
+        const item = {
+            title: question.queryTitle || question.title,
+            options: cleanScrapedOptions(question.options, collectedType),
+            type: collectedType,
+        };
         if (question.assets.length) item.assets = question.assets;
         if (answer) Object.assign(item, answer);
         const key = JSON.stringify(item);
@@ -9757,7 +9963,22 @@ function prepareFill(field, value, host) {
             emitChanges(element);
         };
     }
-    if (field.kind === 'contenteditable') return () => { element.textContent = value; emitChanges(element); };
+    if (field.kind === 'contenteditable') {
+        return () => {
+            const text = String(value ?? '');
+            const doc = element.ownerDocument;
+            if (text.includes('\n') && doc?.createElement && typeof element.replaceChildren === 'function') {
+                element.replaceChildren(...text.split(/\r?\n/).map(line => {
+                    const p = doc.createElement('p');
+                    p.textContent = line;
+                    return p;
+                }));
+            } else {
+                element.textContent = text;
+            }
+            emitChanges(element);
+        };
+    }
     return () => { setNativeValue(element, value); emitChanges(element); };
 }
 
@@ -12263,7 +12484,7 @@ module.exports = [
     ".yixue-record-list { max-height:240px; overflow:auto; display:flex; flex-direction:column; gap:6px; }",
     ".yixue-record-item { padding:8px 10px; border:1px solid #edf0f5; border-radius:10px; background:#fbfcfe; font-size:11.5px; }",
     ".yixue-record-title { color:#202530; font-weight:600; margin-bottom:3px; overflow-wrap:anywhere; }",
-    ".yixue-record-ans { color:#0873df; overflow-wrap:anywhere; }",
+    ".yixue-record-ans { color:#0873df; white-space:pre-wrap; overflow-wrap:anywhere; }",
     ".yixue-question-summary { color:#7d8795; font-size:11px; padding:10px 1px 8px; border-bottom:1px solid #edf0f4; }",
     ".yixue-question-log { max-height:min(240px,32vh); min-height:64px; overflow:auto; scrollbar-width:thin; font-size:12px; overflow-wrap:anywhere; }",
     ".yixue-question-log .yixue-log-line { padding:7px 0; border-bottom:1px solid #f0f2f6; }",

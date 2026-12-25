@@ -31,8 +31,8 @@ function createAnswerCache({ store, now = Date.now } = {}) {
         lookup(question) {
             const key = cacheKey(question);
             if (!key) return null;
-            // 按 API 协议 §5：仅正文答案（text）可免重查复用，字母答案依赖选项顺序不得本地复用
-            const hit = readAll().find(record => record.key === key && record.answer_format === 'text' && record.answer.trim());
+            // 按协议要求：仅已保存（saved !== false）且为正文答案（text）可免重查复用
+            const hit = readAll().find(record => record.key === key && record.answer_format === 'text' && record.saved !== false && record.answer.trim());
             return hit ? { ...hit } : null;
         },
         save(entry) {
@@ -48,6 +48,7 @@ function createAnswerCache({ store, now = Date.now } = {}) {
                 answer_format: entry.answer_format === 'letters' ? 'letters' : 'text',
                 analysis: typeof entry.analysis === 'string' ? entry.analysis.slice(0, 2000) : '',
                 is_ai: entry.is_ai === true,
+                saved: entry.saved !== false,
                 createdAt: now(),
             };
             const list = readAll().filter(item => item.key !== key);

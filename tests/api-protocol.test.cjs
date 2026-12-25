@@ -123,10 +123,26 @@ test('ys_ credentials echoed as diagnostic IDs are suppressed', async () => {
     const result = await f.bank.search(query);
     assert.notEqual(result.metadata.request_id, token); assert.equal(result.metadata.idempotency_key, undefined);
 });
-for (const status of [401, 402, 403, 429]) test(`search ${status} stops repeated requests until resumed`, async () => {
+for (const status of [401, 402, 403]) test(`search ${status} stops repeated requests until resumed`, async () => {
     const f = fixture([{ status }]); const result = await f.bank.search(query);
     assert.equal(result.fatal, true); assert.equal(await f.bank.search(query), result); assert.equal(f.requests.length, 1);
     f.bank.resume(); assert.equal((await f.bank.search(query)).code, 1);
+});
+test('search 429 backs off with same idempotency key up to 2 retries before blocking until resumed', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const f = fixture([{ status: 429 }, { status: 429 }, { status: 429 }, { body: answer }]);
+    const pending = f.bank.search(query);
+    await new Promise(setImmediate);
+    t.mock.timers.tick(3000);
+    await new Promise(setImmediate);
+    t.mock.timers.tick(5000);
+    const result = await pending;
+    assert.equal(result.fatal, true);
+    assert.equal(f.requests.length, 3);
+    assert.equal(new Set(f.requests.map(r => r.headers['Idempotency-Key'])).size, 1);
+    assert.equal(await f.bank.search(query), result);
+    f.bank.resume();
+    assert.equal((await f.bank.search(query)).code, 1);
 });
 for (const code of ['NOT_FOUND', 'UPSTREAM_ERROR', 'ALREADY_DELIVERED', 'INTERRUPTED']) test(`search business outcome ${code} preserves billing semantics`, async () => {
     const f = fixture([{ body: { code, cost: 0, ai_attempted: true, failure_reason: 'no_authorized_source' } }]);
@@ -134,7 +150,7 @@ for (const code of ['NOT_FOUND', 'UPSTREAM_ERROR', 'ALREADY_DELIVERED', 'INTERRU
     assert.equal(result.code, 0); assert.equal(result.fatal, false);
     assert.equal(Object.keys(f.values.get('yixuePendingSearches')).length, 0);
 });
-for (const response of [{ status: 409 }, { status: 526 }, { raw: '{broken' }, { finalUrl: 'https://untrusted.example/' }, { event: 'onerror' }, { event: 'onabort' }, { throw: true }]) test(`uncertain transport result retains the request key: ${JSON.stringify(response)}`, async () => {
+for (const response of [{ status: 526 }, { raw: '{broken' }, { finalUrl: 'https://untrusted.example/' }, { event: 'onerror' }, { event: 'onabort' }, { throw: true }]) test(`uncertain transport result retains the request key: ${JSON.stringify(response)}`, async () => {
     const f = fixture([response, {}]);
     assert.equal((await f.bank.search(query)).code, 0);
     assert.equal((await f.bank.search(query)).code, 1);
@@ -238,13 +254,22 @@ test('health and answer contribution endpoints use the new API origin', async ()
     assert.ok(f.requests.every(r => r.url.startsWith('https://api.sanzwk.com/')));
     assert.equal(f.bank.website(), 'https://tk.sanzwk.com');
 });
-test('the API hostname migration reuses an unresolved request key from the old official host', async () => {
-    const f = fixture([{ status: 409 }]);
+test('the API hostname migration reuses an unresolved request key from the old official host', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const f = fixture([{ status: 409 }, { status: 409 }, { status: 409 }]);
     const revision = 'existing-revision';
     f.values.set('yixueTokenRevision', revision);
     const oldIdentity = JSON.stringify(['https://tk.sanzwk.com', revision, { ...query, use_ai: false }]);
     f.values.set('yixuePendingSearches', { [oldIdentity]: 'previous-query-123456789' });
-    await f.bank.search(query);
+    const pending = f.bank.search(query);
+    await new Promise(setImmediate);
+    t.mock.timers.tick(1500);
+    await new Promise(setImmediate);
+    t.mock.timers.tick(1500);
+    const result = await pending;
+    assert.equal(result.code, 0);
+    assert.equal(f.requests.length, 3);
+    assert.equal(new Set(f.requests.map(r => r.headers['Idempotency-Key'])).size, 1);
     assert.equal(f.requests[0].headers['Idempotency-Key'], 'previous-query-123456789');
     assert.equal(Object.keys(f.values.get('yixuePendingSearches')).length, 1);
 });
@@ -277,3 +302,80 @@ for (const [options, delivered, expectedIndex] of [[['对', '错'], '对', 0], [
         assert.deepEqual(JSON.parse(f.requests[0].data).options, options);
     });
 }
+
+test('2026-12-22 protocol: full type aliases, empty options for fill/answer, noise cleaning, ai_model, and short-answer ### preservation', async () => {
+    const shortBody = { ...answer, data: [{ answer: '### 一、原因\n第一点\n第二点', answer_format: 'text', analysis: '分点作答' }] };
+    const multiBody = { ...answer, data: [{ answer: '甲###乙', answer_format: 'text' }] };
+    const f = fixture([
+        { body: shortBody },
+        { body: multiBody },
+        { body: answer },
+        { body: { code: 'OK', cost: 0, data: { points: 20, member: false, daily_limit: 0, daily_remaining: 0 } } },
+    ]);
+    const shortRes = await f.bank.search({
+        title: '【名词解释】简述原理',
+        type: 'Short_Answer',
+        options: ['填写答案 段落arial16px点击上传x [媒体]', '不应出现的选项'],
+        use_ai: true,
+        ai_model: 'glm-5.2',
+    });
+    assert.equal(shortRes.code, 1);
+    assert.equal(shortRes.data, '### 一、原因\n第一点\n第二点');
+    const shortSent = JSON.parse(f.requests[0].data);
+    assert.deepEqual(shortSent, { title: '【名词解释】简述原理', options: [], type: 'answer', use_ai: true, ai_model: 'glm-5.2' });
+
+    const multiRes = await f.bank.search({
+        title: '【不定项】选择正确项',
+        type: '不定项选择题',
+        options: ['\u200b甲', '填写答案', '段落 arial 16px', '点击上传 x [媒体]', '乙'],
+        use_ai: false,
+        ai_model: 'ignored-when-ai-off',
+    });
+    assert.equal(multiRes.code, 1);
+    assert.equal(multiRes.data, '甲#!#乙');
+    assert.deepEqual(JSON.parse(f.requests[1].data), { title: '【不定项】选择正确项', options: ['甲', '乙'], type: 'multiple', use_ai: false });
+
+    await f.bank.search({ title: '填空测试', type: 'BLANK', options: ['上传附件', '噪声'] });
+    assert.deepEqual(JSON.parse(f.requests[2].data).options, []);
+    assert.equal(JSON.parse(f.requests[2].data).type, 'fill');
+
+    const bal = await f.bank.refreshBalance({ force: true });
+    assert.equal(bal.data.points, 20);
+    assert.equal(bal.data.member_until, 0);
+});
+
+test('409 conflict and 429 rate-limit recover cleanly on retry with the same idempotency key', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const f = fixture([{ status: 409 }, { body: answer }, { status: 429 }, { body: answer }]);
+    const first = f.bank.search(query);
+    await new Promise(setImmediate);
+    t.mock.timers.tick(1500);
+    assert.equal((await first).code, 1);
+    assert.equal(f.requests[0].headers['Idempotency-Key'], f.requests[1].headers['Idempotency-Key']);
+
+    const second = f.bank.search({ ...query, title: '限流恢复测试' });
+    await new Promise(setImmediate);
+    t.mock.timers.tick(3000);
+    assert.equal((await second).code, 1);
+    assert.equal(f.requests[2].headers['Idempotency-Key'], f.requests[3].headers['Idempotency-Key']);
+});
+
+test('ALREADY_DELIVERED replays locally cached first result for the same idempotency key without re-charging', async () => {
+    const f = fixture([
+        { body: { ...answer, saved: false, data: [{ answer: '甲', answer_format: 'text' }] } },
+        { body: { code: 'ALREADY_DELIVERED', cost: 0 } },
+    ]);
+    const revision = 'fixed-rev';
+    f.values.set('yixueTokenRevision', revision);
+    const identity = JSON.stringify(['https://api.sanzwk.com', revision, { ...query, use_ai: false }]);
+    f.values.set('yixuePendingSearches', { [identity]: { key: 'same-idem-key-123456', at: 10000 } });
+    const first = await f.bank.search(query);
+    assert.equal(first.code, 1);
+    assert.equal(first.data, '甲');
+    f.values.set('yixuePendingSearches', { [identity]: { key: 'same-idem-key-123456', at: 10000 } });
+    const replayed = await f.bank.search(query);
+    assert.equal(replayed.code, 1);
+    assert.equal(replayed.data, '甲');
+    assert.equal(f.requests.length, 2);
+    assert.equal(f.requests[0].headers['Idempotency-Key'], f.requests[1].headers['Idempotency-Key']);
+});

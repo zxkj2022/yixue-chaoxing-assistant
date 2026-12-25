@@ -1,6 +1,6 @@
 'use strict';
 
-const { normalizeType, stripOptionLabel, isBooleanChoice, booleanValue, normalizeBooleanOptions } = require('./matcher.js');
+const { normalizeType, stripOptionLabel, isBooleanChoice, booleanValue, normalizeBooleanOptions, isEditorNoiseText, dedupeDirtyJudgeOptions, cleanScrapedOptions, extractSubTypeLabel, formatQueryTitle } = require('./matcher.js');
 const { readCollectedAnswer, hasReviewEvidence } = require('./collection-answer.js');
 const { decodeFontCopy } = require('./font-codec.js');
 
@@ -168,7 +168,7 @@ function cleanTitle(value) {
     return String(value || '')
         .replace(/^\s*(?:⚑\s*)?(?:已)?标记\s+/u, '')
         .replace(/^\s*(?:第\s*[\d一二三四五六七八九十百零〇]+\s*题\s*[:：.、]?|[（(【[]?\s*[\d一二三四五六七八九十百零〇]+\s*[）)】\].、．:：])\s*/, '')
-        .replace(/^\s*[（(【[]\s*(?:单选题?|多选题?|判断题?|填空题?|简答题?|名词解释|论述题?|计算题?|连线题?|完形填空|阅读理解)\s*[,，、]?\s*(?:\d+(?:\.\d+)?\s*(?:分|points?))?\s*[）)】\]]\s*/i, '')
+        .replace(/^\s*[（(【[]\s*(?:单选题?|多选题?|不定项(?:选择题?)?|判断题?|是非题?|填空(?:客观)?题?|简答题?|问答题?|名词解释|论述题?|计算题?|作文题?|分录题?|资料题?|分析题|主观题?|其他题?|其它题?|连线题?|完形填空|阅读理解)\s*[,，、]?\s*(?:\d+(?:\.\d+)?\s*(?:分|points?))?\s*[）)】\]]\s*/i, '')
         .replace(/^\s*(?:⚑\s*)?(?:已)?标记\s+/u, '')
         .replace(/\s+(?:⚑\s*)?(?:已)?标记\s*$/u, '')
         .trim();
@@ -199,43 +199,48 @@ function optionContainer(input, root) {
     return wrapper && root.contains(wrapper) ? wrapper : input.parentElement;
 }
 
+function sanitizeChoices(choices, type, { keepEmpty = false } = {}) {
+    const filtered = (choices || []).filter(item => item && (keepEmpty || item.text) && !isEditorNoiseText(item.text));
+    return dedupeDirtyJudgeOptions(filtered, type).map((item, index) => ({ ...item, index }));
+}
+
 function readChoices(root, profile, type) {
+    if (['fill', 'answer'].includes(type)) return [];
     if (profile) {
         if (!['single', 'multiple', 'judge'].includes(type) && !(profile.exercise && type === 'unknown')) return [];
         const candidates = Array.from(root.querySelectorAll(profile.options));
-        return candidates.filter(element => !candidates.some(other => other !== element && other.contains(element)))
-            .map((element, index) => ({ index, text: choiceText(element), element, input: element.matches('input[type="radio"],input[type="checkbox"]') ? element : element.querySelector('input[type="radio"],input[type="checkbox"]') }))
-            .filter(item => item.text);
+        return sanitizeChoices(candidates.filter(element => !candidates.some(other => other !== element && other.contains(element)))
+            .map((element, index) => ({ index, text: choiceText(element), element, input: element.matches('input[type="radio"],input[type="checkbox"]') ? element : element.querySelector('input[type="radio"],input[type="checkbox"]') })), type);
     }
     if (root.matches('.questionLi')) {
         const id = root.dataset.questionId || root.getAttribute('data') || root.querySelector('.questionId')?.value;
         const markers = id ? Array.from(root.querySelectorAll('[class]')).filter(element => element.classList.contains('choice' + id)) : [];
-        if (markers.length) return markers.map((element, index) => ({
+        if (markers.length) return sanitizeChoices(markers.map((element, index) => ({
             index, text: choiceText(element.nextElementSibling), element, contentElement: element.nextElementSibling, input: null,
-        })).filter(item => item.text);
+        })), type);
     }
     if (root.matches('.TiMu.newTiMu') && root.querySelector('li[qid]')) {
-        return Array.from(root.querySelectorAll('li[qid]')).map((element, index) => {
+        return sanitizeChoices(Array.from(root.querySelectorAll('li[qid]')).map((element, index) => {
             const contentElement = element.querySelector('.after,.optionCon,.option-content') || element;
             const marker = element.querySelector('.num_option,.num_option_dx,.addMultipleChoice');
             const letter = (marker?.getAttribute('data') || marker?.textContent || '').trim().toUpperCase();
             return { index, text: choiceText(contentElement), letter, element, contentElement, input: null };
-        }).filter(item => item.text);
+        }), type);
     }
     if (root.matches('.Py-mian1')) {
         const marker = root.querySelector('[name^="answertype"],input[id^="answertype"]');
         const expectedId = (marker?.name || marker?.id || '').replace(/^answertype/, '').replace(/\D/g, '');
-        return Array.from(root.querySelectorAll('li.clearfix[id-param]'))
+        return sanitizeChoices(Array.from(root.querySelectorAll('li.clearfix[id-param]'))
             .filter(element => !expectedId || element.getAttribute('id-param').replace(/\D/g, '') === expectedId)
             .map((element, index) => {
             const textNode = element.querySelector('.fl.after,.after,.optionCon,.option-content');
             const text = choiceText(textNode || element);
             const letter = element.querySelector('em[id-param]')?.getAttribute('id-param')?.toUpperCase() || String.fromCharCode(65 + index);
             return { index, text, letter, element, input: null };
-            }).filter(item => item.text);
+            }), type);
     }
     const controls = Array.from(root.querySelectorAll('input[type="radio"],input[type="checkbox"]'));
-    if (controls.length) return controls.map((input, index) => {
+    if (controls.length) return sanitizeChoices(controls.map((input, index) => {
         const element = optionContainer(input, root);
         let text = choiceText(element);
         if (!text && type === 'judge') {
@@ -243,11 +248,11 @@ function readChoices(root, profile, type) {
             if (truth !== null) text = truth ? '正确' : '错误';
         }
         return { index, text, element, input };
-    });
-    const candidates = Array.from(root.querySelectorAll('.judgeoption,.answerBg,.answer-item,.question-option,.selectBox,.answer_p,.answerList li,.stem_answer > div,.stem_answer > label,.stem_answer li,ul li'));
-    return candidates.filter(item => !candidates.some(other => other !== item && other.contains(item)))
-        .map((element, index) => ({ index, text: choiceText(element.querySelector('.optionCon,.option-content') || element), element, input: null }))
-        .filter(item => item.text);
+    }), type, { keepEmpty: true });
+    const candidates = Array.from(root.querySelectorAll('.judgeoption,.answerBg,.answer-item,.question-option,.selectBox,.answer_p,.answerList li,.stem_answer > div,.stem_answer > label,.stem_answer li,ul li'))
+        .filter(item => !item.closest('.edui-editor,.edui-toolbar,.ql-toolbar,.tox-toolbar,.tox-tinymce'));
+    return sanitizeChoices(candidates.filter(item => !candidates.some(other => other !== item && other.contains(item)))
+        .map((element, index) => ({ index, text: choiceText(element.querySelector('.optionCon,.option-content') || element), element, input: null })), type);
 }
 
 function readFields(root) {
@@ -400,8 +405,11 @@ function readQuestions(document) {
         const typeInput = element.querySelector('[name^="answertype"],input[id^="answertype"]') ||
             (legacyId && Array.from(document.querySelectorAll('input[name]')).find(input => input.name === 'type' + legacyId));
         const titleText = visibleText(titleNode);
-        const typeText = (profile?.type && visibleText(element.querySelector(profile.type))) || typeInput?.value || element.dataset.type || element.querySelector('li[qtype]')?.getAttribute('qtype') || visibleText(element.querySelector('.type_tit'));
+        const profileTypeText = profile?.type ? visibleText(element.querySelector(profile.type)) : '';
+        const badgeTypeText = visibleText(element.querySelector('.type_tit'));
+        const typeText = profileTypeText || typeInput?.value || element.dataset.type || element.querySelector('li[qtype]')?.getAttribute('qtype') || badgeTypeText;
         let type = normalizeType(typeText);
+        if (type === 'unknown') type = normalizeType(badgeTypeText);
         if (type === 'unknown') type = normalizeType(titleText);
         const matchingBoxes = readMatchingBoxes(element);
         if (type === 'unknown' && matchingBoxes.length) type = 'matching';
@@ -409,13 +417,14 @@ function readQuestions(document) {
             : element.querySelector('.filling_answer span.saveSingleSelect') ? (type = 'cloze', readCompositeSubs(element, 'cloze'))
             : element.querySelector('.reading_answer span.saveSingleSelect') ? (type = 'reading', readCompositeSubs(element, 'reading'))
             : [];
-        const choices = ['matching', 'cloze', 'reading'].includes(type) ? [] : readChoices(element, profile, type);
+        let choices = ['matching', 'cloze', 'reading', 'fill', 'answer'].includes(type) ? [] : readChoices(element, profile, type);
         const fields = readFields(element);
         if (type === 'unknown' && choices.length) {
             if (element.querySelector('input[type="checkbox"],[role="checkbox"]')) type = 'multiple';
             else if (!profile?.exercise || element.querySelector('input[type="radio"],[role="radio"],.radio')) type = 'single';
         }
         if (type === 'unknown' && fields.length) type = 'fill';
+        if (['fill', 'answer'].includes(type)) choices = [];
         const booleanOptions = normalizeBooleanOptions({ type, choices });
         if (booleanOptions) choices.forEach((choice, index) => {
             choice.text = booleanOptions[index].text;
@@ -433,6 +442,8 @@ function readQuestions(document) {
         }
         const title = cleanTitle(titleText);
         if (profile?.exercise && (!title || !['single', 'multiple', 'judge'].includes(type) || !choices.length || /^(?:单选题?|多选题?|判断题?|是非题?|填空题?)$/.test(title))) return [];
+        const subType = extractSubTypeLabel(profileTypeText || badgeTypeText || typeText, titleText) || (type === 'matching' ? '连线题' : '');
+        const queryTitle = formatQueryTitle(title, subType);
         const suffix = (typeInput?.name || typeInput?.id)?.replace(/^(?:answertype|type)/, '') || legacyId || element.id || String(index + 1);
         const host = (element.matches('.Py-mian1') || (element.matches('.TiMu.newTiMu') && element.querySelector('li[qid]'))) ? {
             kind: element.matches('.Py-mian1') ? 'mobile-chapter' : 'modern-chapter',
@@ -442,10 +453,11 @@ function readQuestions(document) {
             }) || null,
         } : null;
         const nativeId = (typeInput?.name || typeInput?.id)?.replace(/^(?:answertype|type)/, '') || legacyId || '';
-        const options = type === 'matching'
-            ? Array.from(element.querySelectorAll('.line_answer_ct .firstUlList li, .line_answer_ct .secondUlList li')).map(li => visibleText(li)).filter(Boolean)
-            : choices.map(item => item.text);
-        return title ? [{ id: suffix, nativeId, title, type, options, choices, fields, matchingBoxes, subQuestions, element, assets, host, encryptedFont }] : [];
+        const options = ['fill', 'answer'].includes(type) ? []
+            : type === 'matching'
+                ? Array.from(element.querySelectorAll('.line_answer_ct .firstUlList li, .line_answer_ct .secondUlList li')).map(li => visibleText(li)).filter(Boolean)
+                : choices.map(item => item.text);
+        return title ? [{ id: suffix, nativeId, title, subType, queryTitle, type, options, choices, fields, matchingBoxes, subQuestions, element, assets, host, encryptedFont }] : [];
     });
 }
 
@@ -455,7 +467,12 @@ function collectQuestions(document) {
         if (question.encryptedFont) return [];
         const answer = readCollectedAnswer(question);
         if (!answer && !questionsReady([question])) return [];
-        const item = { title: question.title, options: question.options.slice(), type: isBooleanChoice(question) ? 'judge' : question.type };
+        const collectedType = isBooleanChoice(question) ? 'judge' : question.type === 'matching' ? 'answer' : question.type;
+        const item = {
+            title: question.queryTitle || question.title,
+            options: cleanScrapedOptions(question.options, collectedType),
+            type: collectedType,
+        };
         if (question.assets.length) item.assets = question.assets;
         if (answer) Object.assign(item, answer);
         const key = JSON.stringify(item);

@@ -51,7 +51,22 @@ function prepareFill(field, value, host) {
             emitChanges(element);
         };
     }
-    if (field.kind === 'contenteditable') return () => { element.textContent = value; emitChanges(element); };
+    if (field.kind === 'contenteditable') {
+        return () => {
+            const text = String(value ?? '');
+            const doc = element.ownerDocument;
+            if (text.includes('\n') && doc?.createElement && typeof element.replaceChildren === 'function') {
+                element.replaceChildren(...text.split(/\r?\n/).map(line => {
+                    const p = doc.createElement('p');
+                    p.textContent = line;
+                    return p;
+                }));
+            } else {
+                element.textContent = text;
+            }
+            emitChanges(element);
+        };
+    }
     return () => { setNativeValue(element, value); emitChanges(element); };
 }
 

@@ -178,3 +178,41 @@ test('exercise roots with only options or an empty type heading are not mistaken
     const result = await fixture(html, page => page.evaluate(() => questionModule.readQuestions(document).map(({ title, type, options }) => ({ title, type, options }))));
     assert.deepEqual(result, []);
 });
+
+test('subjective sub-type prefixes are sent cleanly with empty options, editor noise filtered, and dirty judge options deduplicated', async () => {
+    const html = '<div class="TiMu"><input name="answertype201" value="4" type="hidden"><div class="type_tit">名词解释</div><h3 class="Zy_TItle">1. 边际效用递减规律</h3>' +
+        '<div class="stem_answer"><div class="edui-toolbar"><ul><li>填写答案 段落arial16px点击上传x [媒体]</li></ul></div><div contenteditable="true" class="answerInput"></div></div></div>' +
+        '<div class="TiMu"><input name="answertype202" value="1" type="hidden"><h3 class="Zy_TItle">2. (不定项选择题, 2分) 以下正确的是</h3><ul>' +
+        '<li><label><input type="checkbox">A. 甲</label></li><li><label><input type="checkbox">B. 乙</label></li></ul></div>' +
+        '<div class="TiMu"><input name="answertype203" value="3" type="hidden"><h3 class="Zy_TItle">3. 脏选项判断</h3><ul>' +
+        '<li class="question-option" onclick="this.classList.add(\'checked\')">A 对</li><li class="question-option">A</li>' +
+        '<li class="question-option" onclick="this.classList.add(\'checked\')">B 错</li><li class="question-option">B</li></ul></div>';
+    const result = await fixture(html, page => page.evaluate(async () => {
+        const calls = [];
+        const workflow = questionModule.createQuestionWorkflow({
+            bank: {
+                search: async input => {
+                    calls.push(input);
+                    if (input.type === 'answer') return { code: 1, data: '### 定义\n第一行\n第二行' };
+                    if (input.type === 'multiple') return { code: 1, data: '甲#!#乙' };
+                    return { code: 1, data: '错' };
+                },
+            },
+        });
+        const run = await workflow.run(document);
+        return {
+            run,
+            calls,
+            editorParagraphs: Array.from(document.querySelectorAll('.answerInput p')).map(p => p.textContent),
+            judgeSelected: Array.from(document.querySelectorAll('.question-option.checked')).map(n => n.textContent),
+        };
+    }));
+    assert.equal(result.run.answered, 3);
+    assert.deepEqual(result.calls.map(c => [c.title, c.type, c.options]), [
+        ['【名词解释】边际效用递减规律', 'answer', []],
+        ['【不定项】以下正确的是', 'multiple', ['甲', '乙']],
+        ['脏选项判断', 'judge', ['对', '错']],
+    ]);
+    assert.deepEqual(result.editorParagraphs, ['### 定义', '第一行', '第二行']);
+    assert.deepEqual(result.judgeSelected, ['B 错']);
+});

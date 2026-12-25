@@ -15,17 +15,33 @@ test('single-blank fill answers preserve # characters like #include and C#', () 
     assert.deepEqual(matchAnswer(q2, 'C####Java'), { matched: true, indices: [], values: ['C#', 'Java'] });
 });
 
-test('extended question types (4-7 subjective, 8-10 fill, 11 matching, 14 cloze, 15 reading) normalize and match cleanly', () => {
-    for (const code of ['4', '5', '6', '7', '简答题', '名词解释', '论述题', '计算题']) {
+test('extended question types (4-7 subjective, 8-10 fill, 11 matching, 14 cloze, 15 reading, 2026-12-22 aliases) normalize and match cleanly', () => {
+    const { cleanScrapedOptions, dedupeDirtyJudgeOptions, extractSubTypeLabel, formatQueryTitle } = require('../src/questions/matcher');
+    for (const code of ['4', '5', '6', '7', '简答题', '简答', '问答题', '问答', '名词解释', '论述题', '计算题', '作文题', '分录题', '资料题', '其他题', '其它题', 'short_answer', 'essay', 'subjective', 'qa']) {
         assert.equal(normalizeType(code), 'answer');
     }
-    for (const code of ['8', '9', '10']) assert.equal(normalizeType(code), 'fill');
+    for (const code of ['8', '9', '10', 'blank', 'completion', '填空客观题']) assert.equal(normalizeType(code), 'fill');
+    for (const code of ['multi', '不定项', '不定项选择', '不定项选择题']) assert.equal(normalizeType(code), 'multiple');
+    for (const code of ['choice', '单选']) assert.equal(normalizeType(code), 'single');
+    for (const code of ['truefalse', 'tf', '判断']) assert.equal(normalizeType(code), 'judge');
+    // Stems mentioning 资料/其他/作文 without a type marker must not be misclassified as subjective.
+    assert.equal(normalizeType('关于资料管理的说法正确的是'), 'unknown');
+    assert.equal(normalizeType('以下其他选项中正确的是'), 'unknown');
     assert.equal(normalizeType('11'), 'matching');
     assert.equal(normalizeType('14'), 'cloze');
     assert.equal(normalizeType('15'), 'reading');
 
+    assert.deepEqual(cleanScrapedOptions(['填写答案 段落arial16px点击上传x [媒体]', '上传附件'], 'answer'), []);
+    assert.deepEqual(cleanScrapedOptions(['\u200b甲', '填写答案', '段落 arial 16px', '点击上传 x [媒体]', '乙'], 'single'), ['甲', '乙']);
+    assert.deepEqual(dedupeDirtyJudgeOptions(['A 对', 'A', 'B 错', 'B'], 'judge'), ['A 对', 'B 错']);
+    assert.equal(extractSubTypeLabel('名词解释', '边际效用'), '名词解释');
+    assert.equal(extractSubTypeLabel('', '1. (论述题, 10分) 试论...'), '论述题');
+    assert.equal(extractSubTypeLabel('不定项选择题', '以下正确的是'), '不定项');
+    assert.equal(formatQueryTitle('边际效用递减规律', '名词解释'), '【名词解释】边际效用递减规律');
+    assert.equal(formatQueryTitle('【名词解释】边际效用递减规律', '名词解释'), '【名词解释】边际效用递减规律');
+
     const subj = { type: 'answer', fields: [{}] };
-    assert.deepEqual(matchAnswer(subj, '这是简答题标准参考答案'), { matched: true, indices: [], values: ['这是简答题标准参考答案'] });
+    assert.deepEqual(matchAnswer(subj, '### 第一点\n这是简答题标准参考答案'), { matched: true, indices: [], values: ['### 第一点\n这是简答题标准参考答案'] });
 
     const matchQ = { type: 'matching', matchingBoxes: [{}, {}, {}] };
     assert.deepEqual(matchAnswer(matchQ, 'A###C###B'), { matched: true, indices: [], values: ['A', 'C', 'B'] });
@@ -34,19 +50,21 @@ test('extended question types (4-7 subjective, 8-10 fill, 11 matching, 14 cloze,
     assert.deepEqual(matchAnswer(clozeQ, 'ABD'), { matched: true, indices: [], values: ['A', 'B', 'D'] });
 });
 
-test('local 200-entry answer cache reuses text answers only and filters by time window', () => {
+test('local 200-entry answer cache reuses saved text answers only and filters by time window', () => {
     const map = new Map();
     let clock = new Date(2026, 10, 10, 12, 0, 0).getTime();
     const store = { read: (k, f) => map.has(k) ? map.get(k) : f, write: (k, v) => map.set(k, v) };
     const cache = createAnswerCache({ store, now: () => clock });
-    cache.save({ title: '水的化学式', options: ['H2O', 'CO2'], type: 'single', answer: 'H2O', answer_format: 'text', analysis: '基础化学' });
+    cache.save({ title: '水的化学式', options: ['H2O', 'CO2'], type: 'single', answer: 'H2O', answer_format: 'text', analysis: '基础化学', saved: true });
+    cache.save({ title: '未保存答案', options: ['甲', '乙'], type: 'single', answer: '甲', answer_format: 'text', saved: false });
     cache.save({ title: '字母题', options: ['甲', '乙'], type: 'single', answer: 'A', answer_format: 'letters' });
     assert.equal(cache.lookup({ title: '水的化学式', options: ['CO2', 'H2O'], type: 'single' })?.answer, 'H2O');
+    assert.equal(cache.lookup({ title: '未保存答案', options: ['甲', '乙'], type: 'single' }), null);
     assert.equal(cache.lookup({ title: '字母题', options: ['甲', '乙'], type: 'single' }), null);
-    assert.equal(cache.list({ filter: 'today' }).length, 2);
+    assert.equal(cache.list({ filter: 'today' }).length, 3);
     clock += 24 * 60 * 60 * 1000;
     assert.equal(cache.list({ filter: 'today' }).length, 0);
-    assert.equal(cache.list({ filter: 'yesterday' }).length, 2);
+    assert.equal(cache.list({ filter: 'yesterday' }).length, 3);
     cache.clear();
     assert.equal(cache.list().length, 0);
 });

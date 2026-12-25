@@ -1,6 +1,6 @@
 'use strict';
 
-const { normalizeType, stripOptionLabel, matchAnswer, isBooleanChoice, normalizeBooleanOptions } = require('../questions/matcher');
+const { normalizeType, stripOptionLabel, matchAnswer, isBooleanChoice, normalizeBooleanOptions, isEditorNoiseText, dedupeDirtyJudgeOptions, extractSubTypeLabel, formatQueryTitle } = require('../questions/matcher');
 const { applyAnswerAsync } = require('../questions/writer');
 const { visibleText, cleanTitle } = require('../questions/reader');
 const { delay, abortError } = require('../core/primitives');
@@ -73,9 +73,12 @@ function fillUeditorIframe(element, value, unsafeWindow) {
     const body = element?.tagName === 'IFRAME' ? element.contentDocument?.body : element?.querySelector?.('iframe')?.contentDocument?.body;
     if (body) {
         const doc = body.ownerDocument;
-        const p = doc.createElement('p');
-        p.textContent = String(value ?? '');
-        body.replaceChildren(p);
+        const lines = String(value ?? '').split(/\r?\n/);
+        body.replaceChildren(...lines.map(line => {
+            const p = doc.createElement('p');
+            p.textContent = line;
+            return p;
+        }));
         const view = doc.defaultView;
         if (view?.Event) {
             body.dispatchEvent(new view.Event('input', { bubbles: true }));
@@ -148,9 +151,10 @@ function readProfileQuestions(document, profile) {
         let type = normalizeType(rawType);
         if (type === 'unknown') type = normalizeType(titleRaw);
 
-        const optEls = queryAllDedup(root, profile.options);
-        const choices = [];
+        const optEls = ['fill', 'answer'].includes(type) ? [] : queryAllDedup(root, profile.options);
+        const rawChoices = [];
         optEls.forEach((el, optIdx) => {
+            if (el.closest('.edui-editor,.edui-toolbar,.ql-toolbar,.tox-toolbar,.tox-tinymce')) return;
             const input = el.matches('input[type="radio"],input[type="checkbox"]') ? el : el.querySelector('input[type="radio"],input[type="checkbox"]');
             const textNode = queryFirst(el, profile.optionText) || el;
             const rawOpt = visibleText(textNode, { excludeMarkers: true }) || visibleText(el, { excludeMarkers: true });
@@ -159,11 +163,11 @@ function readProfileQuestions(document, profile) {
             const parts = profile.splitMergedOptions ? splitMergedOptionText(rawOpt) : [stripOptionLabel(rawOpt)];
             if (parts.length > 1 && typeof parts[0] === 'object') {
                 parts.forEach(part => {
-                    choices.push({ index: choices.length, letter: part.letter, text: part.text, element: el, input });
+                    if (part.text && !isEditorNoiseText(part.text)) rawChoices.push({ index: rawChoices.length, letter: part.letter, text: part.text, element: el, input });
                 });
             } else {
                 const text = typeof parts[0] === 'string' ? parts[0] : stripOptionLabel(rawOpt);
-                if (text) choices.push({ index: choices.length, letter, text, element: el, input });
+                if (text && !isEditorNoiseText(text)) rawChoices.push({ index: rawChoices.length, letter, text, element: el, input });
             }
         });
 
@@ -177,12 +181,14 @@ function readProfileQuestions(document, profile) {
             return { kind, element: el, id: el.id || '' };
         });
 
+        let choices = dedupeDirtyJudgeOptions(rawChoices, type).map((choice, i) => ({ ...choice, index: i }));
         if (type === 'unknown' && choices.length) {
             type = root.querySelector('input[type="checkbox"],.el-checkbox,.ivu-checkbox,.ant-checkbox-input,[role="checkbox"]') ? 'multiple' : 'single';
         }
         if (type === 'unknown' && fields.length) {
             type = fields.some(f => f.kind === 'quill' || f.kind === 'tinymce' || f.kind === 'ueditor' || f.element.tagName === 'TEXTAREA') ? 'answer' : 'fill';
         }
+        if (['fill', 'answer'].includes(type)) choices = [];
 
         const booleanOptions = normalizeBooleanOptions({ type, choices });
         if (booleanOptions) {
@@ -192,13 +198,17 @@ function readProfileQuestions(document, profile) {
             });
         }
 
+        const subType = extractSubTypeLabel(rawType, titleRaw) || (type === 'matching' ? '连线题' : '');
+        const queryTitle = formatQueryTitle(title, subType);
         const encryptedFont = typeof profile.isEncrypted === 'function' ? Boolean(profile.isEncrypted(root)) : false;
         const id = root.dataset?.questionId || root.id || `${profile.id || 'q'}-${idx + 1}`;
         return {
             id,
             title,
+            subType,
+            queryTitle,
             type,
-            options: choices.map(c => c.text),
+            options: ['fill', 'answer'].includes(type) ? [] : choices.map(c => c.text),
             choices,
             fields,
             matchingBoxes: [],
@@ -281,11 +291,13 @@ function createUniversalQuiz({
                 catch (err) { if (signal?.aborted || err?.name === 'AbortError') { stopped = true; break; } throw err; }
             }
             const apiType = isBooleanChoice(q) ? 'judge'
+                : q.type === 'matching' ? 'answer'
                 : ['single', 'multiple', 'fill', 'judge', 'answer'].includes(q.type) ? q.type : 'unknown';
-            const queryTitle = q.promptTitle || q.title;
+            const queryTitle = q.promptTitle || q.queryTitle || q.title;
+            const queryOptions = ['fill', 'answer'].includes(apiType) ? [] : q.options.slice();
             const useAi = settings?.get?.('doAI', true) !== false;
             try {
-                const res = await bank.search({ title: queryTitle, options: q.options.slice(), type: apiType, use_ai: useAi }, { signal });
+                const res = await bank.search({ title: queryTitle, options: queryOptions, type: apiType, use_ai: useAi }, { signal });
                 lastQueryAt = now();
                 if (signal?.aborted) { stopped = true; break; }
                 const ok = Number(res?.code) === 1;
@@ -293,7 +305,7 @@ function createUniversalQuiz({
                 const answerFormat = res?.answer_format || 'text';
                 const analysis = typeof res?.analysis === 'string' ? res.analysis : '';
                 const isAi = res?.metadata?.is_ai === true || res?.msg === 'ai';
-                if (ok) answerCache?.save?.({ title: q.title, options: q.options, type: apiType, answer, answer_format: answerFormat, analysis, is_ai: isAi });
+                if (ok) answerCache?.save?.({ title: q.title, options: queryOptions, type: apiType, answer, answer_format: answerFormat, analysis, is_ai: isAi, saved: res?.metadata?.saved });
                 let outcome;
                 if (!ok) {
                     outcome = { matched: false, applied: false, reason: res?.reason || 'not-found' };

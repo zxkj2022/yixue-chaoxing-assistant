@@ -60,26 +60,40 @@ function createCollection({ bank, store, collect, document, hostname, now = () =
         tail = task;
         return task;
     }
+    const editorNoiseRe = /^(?:填写答案|请输入答案|作答区|答题区)\s*(?:段落|字体|字号|arial|\d+px|点击上传|\[媒体\]|上传附件|插入图片|公式)*|(?:段落\s*arial\s*\d+px|点击上传\s*x?\s*\[媒体\]|\[媒体\]\s*$)/i;
+    const editorNoiseCompact = new Set(['填写答案', '请输入答案', '作答区', '答题区', '点击上传', '[媒体]', '段落arial16px', '上传附件']);
+    const cleanCollectionOptions = (options, type) => {
+        if (type === 'fill' || type === 'answer') return [];
+        return options.map(value => String(value ?? '').replace(/[\u200b\u200c\u200d\ufeff]/g, '').trim()).filter(text => {
+            if (!text) return false;
+            const compact = text.replace(/\s+/g, '').toLowerCase();
+            if (editorNoiseCompact.has(compact)) return false;
+            return !(editorNoiseRe.test(text) && /段落|arial|点击上传|\[媒体\]|填写答案|请输入答案|上传附件/i.test(text));
+        });
+    };
     function send(target = document) {
         if (controller.signal.aborted || !bank.getToken()) return Promise.resolve();
         const sourceHost = target.location?.hostname || hostname;
         // Snapshot before queuing: a paginated exam may change its DOM while uploading.
-        const questions = collect(target).filter(item => typeof item.title === 'string' && item.title.trim() && item.title.length <= 5000 && Array.isArray(item.options) && item.options.length <= 50).map(item => ({
-            title: item.title, options: item.options.map(String), type: String(item.type || 'unknown').slice(0, 40),
-            ...(['published', 'graded_correct'].includes(item.answer_source) && item.answer_format === 'text' && typeof item.answer === 'string' && item.answer.trim() && item.answer.length <= 10000
-                ? { answer: item.answer.trim(), answer_format: 'text', answer_source: item.answer_source, analysis: typeof item.analysis === 'string' ? item.analysis.trim().slice(0, 20000) : '' } : {}),
-            ...(item.assets?.length ? { assets: item.assets.slice(0, 20).flatMap(asset => {
-                const alt = String(asset.alt || '').slice(0, 300);
-                if (asset.kind === 'formula' && typeof asset.formula === 'string') return [{ kind: 'formula', formula: asset.formula.slice(0, 2000), alt }];
-                if (asset.kind !== 'image') return [];
-                try {
-                    const url = new URL(asset.url);
-                    if (url.protocol !== 'https:' || url.username || url.password || !(url.hostname === sourceHost || /\.(?:chaoxing\.com|xueyinonline\.com)$/.test(url.hostname))) return [];
-                    url.search = ''; url.hash = '';
-                    return url.href.length <= 2000 ? [{ kind: 'image', url: url.href, alt }] : [];
-                } catch { return []; }
-            }) } : {}),
-        }));
+        const questions = collect(target).filter(item => typeof item.title === 'string' && item.title.trim() && item.title.length <= 5000 && Array.isArray(item.options) && item.options.length <= 50).map(item => {
+            const type = String(item.type || 'unknown').slice(0, 40);
+            return {
+                title: item.title, options: cleanCollectionOptions(item.options, type), type,
+                ...(['published', 'graded_correct'].includes(item.answer_source) && item.answer_format === 'text' && typeof item.answer === 'string' && item.answer.trim() && item.answer.length <= 10000
+                    ? { answer: item.answer.trim(), answer_format: 'text', answer_source: item.answer_source, analysis: typeof item.analysis === 'string' ? item.analysis.trim().slice(0, 20000) : '' } : {}),
+                ...(item.assets?.length ? { assets: item.assets.slice(0, 20).flatMap(asset => {
+                    const alt = String(asset.alt || '').slice(0, 300);
+                    if (asset.kind === 'formula' && typeof asset.formula === 'string') return [{ kind: 'formula', formula: asset.formula.slice(0, 2000), alt }];
+                    if (asset.kind !== 'image') return [];
+                    try {
+                        const url = new URL(asset.url);
+                        if (url.protocol !== 'https:' || url.username || url.password || !(url.hostname === sourceHost || /\.(?:chaoxing\.com|xueyinonline\.com)$/.test(url.hostname))) return [];
+                        url.search = ''; url.hash = '';
+                        return url.href.length <= 2000 ? [{ kind: 'image', url: url.href, alt }] : [];
+                    } catch { return []; }
+                }) } : {}),
+            };
+        });
         const tasks = [];
         for (let index = 0; index < questions.length; index += 100) {
             const batch = questions.slice(index, index + 100);
