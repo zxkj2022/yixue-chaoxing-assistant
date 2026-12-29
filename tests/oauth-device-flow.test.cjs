@@ -109,6 +109,38 @@ test('OAuth Device Flow rejects untrusted authorize_url hosts and handles expire
     await assert.rejects(() => expired.bank.authorizeWithOAuth({ wait: expired.wait }), /已过期或被取消/);
 });
 
+test('OAuth Device Flow falls back automatically from api.sanzwk.com 404 to tk.sanzwk.com and polls on the same origin', async () => {
+    const issuedToken = 'ys_' + 'f'.repeat(40);
+    const f = createBankFixture(req => {
+        if (req.url === 'https://api.sanzwk.com/api/v1/oauth/device-code') {
+            return { status: 404, body: '<html>404 Not Found</html>' };
+        }
+        if (req.url === 'https://tk.sanzwk.com/api/v1/oauth/device-code') {
+            return {
+                status: 200,
+                body: {
+                    device_code: 'dc-tk-fallback',
+                    code: 'TK20-2601',
+                    authorize_url: 'https://tk.sanzwk.com/authorize?code=TK20-2601',
+                    expires_in: 300,
+                    interval: 2,
+                },
+            };
+        }
+        if (req.url === 'https://tk.sanzwk.com/api/v1/oauth/token?device_code=dc-tk-fallback') {
+            return { status: 200, body: { status: 'approved', token: issuedToken } };
+        }
+        return { status: 404, body: {} };
+    });
+    const token = await f.bank.authorizeWithOAuth({ wait: f.wait });
+    assert.equal(token, issuedToken);
+    assert.equal(f.requests.map(r => r.url).join('\n'), [
+        'https://api.sanzwk.com/api/v1/oauth/device-code',
+        'https://tk.sanzwk.com/api/v1/oauth/device-code',
+        'https://tk.sanzwk.com/api/v1/oauth/token?device_code=dc-tk-fallback',
+    ].join('\n'));
+});
+
 test('syncExternalToken picks up token written by another tab and triggers balance refresh', async () => {
     const externalToken = 'ys_' + 'b'.repeat(40);
     const f = createBankFixture(req => {

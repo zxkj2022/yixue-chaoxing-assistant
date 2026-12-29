@@ -162,6 +162,8 @@ function createUi({ document, window, bank, access, settings, updates, answerCac
                     oauthBtn.disabled = false;
                     oauthBtn.textContent = '重新一键授权';
                     cancelOAuthBtn.hidden = true;
+                    if (oauthCodeRow.hidden) oauthStatus.hidden = true;
+                    else oauthText.textContent = '本次授权未完成，请点击上方按钮重新授权或手动粘贴 Token。';
                     error.textContent = failure?.message || '一键授权失败，请重试或手动粘贴 Token。';
                 }
             };

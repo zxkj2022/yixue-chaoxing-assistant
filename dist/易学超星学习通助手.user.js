@@ -642,9 +642,22 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
         rememberDelivered(idempotencyKey, result);
         return result;
     };
+    let oauthFallbackUntil = 0;
+    const oauthOrigin = () => (now() < oauthFallbackUntil ? legacyBase : routeState().activeOrigin);
+    const oauthJsonRequest = async (path, options = {}) => {
+        const origin = options.origin || oauthOrigin();
+        const response = await rawJsonRequest(path, { ...options, origin });
+        if (options.signal?.aborted || response.aborted) return { ...response, origin, aborted: true };
+        const shouldFallback = !options.origin && origin === defaultBase
+            && ([404, 502, 503, 525, 526].includes(response.status) || response.reason === 'tls' || response.reason === 'network');
+        if (!shouldFallback) return { ...response, origin };
+        const fallbackResponse = await rawJsonRequest(path, { ...options, origin: legacyBase });
+        if (fallbackResponse.status === 200) oauthFallbackUntil = now() + 600000;
+        return { ...fallbackResponse, origin: legacyBase };
+    };
     const startOAuthDeviceFlow = async ({ signal, clientId = OAUTH_CLIENT_ID } = {}) => {
         const bodyPayload = clientId ? { client_id: String(clientId).trim() } : {};
-        const response = await jsonRequest('/api/v1/oauth/device-code', { method: 'POST', body: bodyPayload, timeout: 15000, signal });
+        const response = await oauthJsonRequest('/api/v1/oauth/device-code', { method: 'POST', body: bodyPayload, timeout: 15000, signal });
         if (response.aborted || signal?.aborted) throw abortError('已取消授权');
         if (response.status === 429) throw new Error('授权请求过于频繁，请稍后再试或直接手动粘贴 Token。');
         if (response.status !== 200 || !response.body) {
@@ -659,10 +672,10 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
         }
         const expiresIn = Math.max(30, Math.min(1800, Number(response.body.expires_in) || 300));
         const interval = Math.max(2, Math.min(30, Number(response.body.interval) || 2));
-        return { deviceCode, code, authorizeUrl, expiresIn, interval };
+        return { deviceCode, code, authorizeUrl, expiresIn, interval, origin: response.origin };
     };
-    const pollOAuthDeviceToken = async (deviceCode, { signal } = {}) => {
-        const response = await jsonRequest('/api/v1/oauth/token?device_code=' + encodeURIComponent(String(deviceCode || '')), { method: 'GET', timeout: 15000, signal });
+    const pollOAuthDeviceToken = async (deviceCode, { signal, origin } = {}) => {
+        const response = await oauthJsonRequest('/api/v1/oauth/token?device_code=' + encodeURIComponent(String(deviceCode || '')), { method: 'GET', timeout: 15000, signal, origin });
         if (response.aborted || signal?.aborted) throw abortError('已取消授权');
         if (response.status === 429) return { status: 'rate_limited' };
         if (response.status === 200 && response.body) {
@@ -717,7 +730,7 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
             await waitPollWindow(remainingMs, { signal, wait, document: doc, lastPollAt });
             if (signal?.aborted) throw abortError('已取消授权');
             lastPollAt = now();
-            const polled = await pollOAuthDeviceToken(flow.deviceCode, { signal });
+            const polled = await pollOAuthDeviceToken(flow.deviceCode, { signal, origin: flow.origin });
             if (polled.status === 'approved') {
                 setToken(polled.token);
                 onStatus?.({ status: 'approved' });
@@ -13037,6 +13050,8 @@ function createUi({ document, window, bank, access, settings, updates, answerCac
                     oauthBtn.disabled = false;
                     oauthBtn.textContent = '重新一键授权';
                     cancelOAuthBtn.hidden = true;
+                    if (oauthCodeRow.hidden) oauthStatus.hidden = true;
+                    else oauthText.textContent = '本次授权未完成，请点击上方按钮重新授权或手动粘贴 Token。';
                     error.textContent = failure?.message || '一键授权失败，请重试或手动粘贴 Token。';
                 }
             };
