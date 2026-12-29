@@ -9,8 +9,8 @@ function classifyYuketang(href) {
         const url = new URL(href);
         if (!/(^|\.)yuketang\.cn$/i.test(url.hostname)) return '';
         const full = url.pathname + url.hash;
-        if (/\/ai-workspace\/.*(?:self-test|exercise|practice)|\/homework\/|\/exam\/|\/exercise|studentExercise|quiz/i.test(full)) return 'quiz';
-        if (/\/v2\/web\/|\/pro\/lms\/|\/video\/|\/lms\/learn/i.test(full)) return 'study';
+        if (/\/ai-workspace\/.*(?:self-test|exercise|practice)|\/homework\/|\/exam\/|\/paper\/|\/exercise|studentExercise|quiz/i.test(full)) return 'quiz';
+        if (/\/v2\/web\/|\/pro\/lms\/|\/video\/|\/lms\/learn|\/ppt\/|\/lesson\//i.test(full)) return 'study';
         return 'entry';
     } catch (_) { return ''; }
 }
@@ -54,7 +54,41 @@ function createYuketangAdapter({ document, window = document?.defaultView, setti
         preDecode: doc => decoder.decodeDocument(doc),
     };
 
-    const activeProfile = () => (document?.querySelector?.('section.problem-common__main,.problem-common__main') ? aiWorkspaceProfile : classicProfile);
+    const pptQuizProfile = {
+        id: 'ykt-ppt',
+        name: '雨课堂 PPT 课件习题',
+        roots: ['.ppt-problem', '.slide-problem', '.lesson-problem', '.problem-box', '.subject-item'],
+        title: ['.problem-body', '.problem-title', '.slide-problem-title', '.subject-title'],
+        type: ['.item-type', '.problem-type', '.tag'],
+        options: ['.problem-options li', '.slide-options li', 'label.el-radio', 'label.el-checkbox', '.option-item'],
+        optionText: ['.option-text', '.radioText', '.checkboxText', '.el-radio__label', '.el-checkbox__label'],
+        blanks: ['input.blank-item-dynamic', 'textarea', 'input[type="text"]'],
+        captcha: '#homework-automation-risk-challenge',
+        isEncrypted: root => decoder.hasUnresolvedEncrypted(root),
+        preDecode: doc => decoder.decodeDocument(doc),
+    };
+
+    const changjiangExamProfile = {
+        id: 'ykt-exam',
+        name: '雨课堂长江考试系统',
+        roots: ['.exam-question', '.paper-question', '.question-item', '.subject-item'],
+        title: ['.question-title', '.problem-body', '.subject-title', '.stem'],
+        type: ['.question-type', '.item-type', '.el-tag'],
+        options: ['label.el-radio', 'label.el-checkbox', '.ant-radio-wrapper', '.ant-checkbox-wrapper', '.option-item', 'ul li label'],
+        optionText: ['.el-radio__label', '.el-checkbox__label', '.radioText', '.checkboxText', '.option-text'],
+        blanks: ['input.blank-item-dynamic', 'textarea', 'input[type="text"]'],
+        captcha: '#homework-automation-risk-challenge',
+        isEncrypted: root => decoder.hasUnresolvedEncrypted(root),
+        preDecode: doc => decoder.decodeDocument(doc),
+    };
+
+    const activeProfile = () => {
+        if (document?.querySelector?.('section.problem-common__main,.problem-common__main')) return aiWorkspaceProfile;
+        if (document?.querySelector?.('.ppt-problem,.slide-problem,.lesson-problem')) return pptQuizProfile;
+        if (document?.querySelector?.('.container-problem')) return classicProfile;
+        if (document?.querySelector?.('.exam-question,.paper-question,.question-item')) return changjiangExamProfile;
+        return classicProfile;
+    };
 
     function createStudy() {
         return createUniversalWatch({
@@ -69,11 +103,26 @@ function createYuketangAdapter({ document, window = document?.defaultView, setti
             maxRate: 2,
             allowedRates: [0.5, 1, 1.25, 1.5, 2],
             playSelectors: ['.xt_video_bit_play_btn', '.vjs-big-play-button', '.prism-big-play-btn', '[class*="play-btn"]'],
-            nextSelectors: ['.btn-next:not([disabled])', '.el-icon-arrow-right', '[class*="next-btn"]:not([disabled])', '[class*="next"]:not([disabled])'],
+            nextSelectors: [
+                '.btn-next:not([disabled]):not(.is-disabled)',
+                '.el-icon-arrow-right:not(.is-disabled):not([disabled])',
+                '[class*="next-btn"]:not([disabled]):not(.is-disabled)',
+                '[class*="next"]:not([disabled]):not(.is-disabled)',
+            ],
+            findNext: ({ document: doc }) => {
+                // 跳过已禁用的翻节箭头（父按钮 disabled / aria-disabled / is-disabled）
+                const arrows = [...doc.querySelectorAll('.btn-next, .el-icon-arrow-right, [class*="arrow-right"], [class*="next-btn"]')]
+                    .filter(isElementVisible)
+                    .filter(el => {
+                        const host = el.closest('button, a') || el;
+                        return !host.disabled && host.getAttribute('aria-disabled') !== 'true' && !/(?:^|\s)(?:disabled|is-disabled)(?:\s|$)/i.test(host.className || '');
+                    });
+                return arrows[0] || null;
+            },
             captchaSelectors: ['#homework-automation-risk-challenge', '.yidun_popup', '.geetest_panel'],
             onDocTask: ({ document: doc, ticks }) => {
                 // 课件/图文阅读自动翻页或等待停留完成
-                const nextSlide = [...doc.querySelectorAll('.ppt-next,.next-page,[class*="slide-next"]')].find(isElementVisible);
+                const nextSlide = [...doc.querySelectorAll('.ppt-next:not(.is-disabled),.next-page:not(.is-disabled),[class*="slide-next"]:not(.is-disabled)')].find(isElementVisible);
                 if (nextSlide && !nextSlide.disabled) { nextSlide.click(); return 'progress'; }
                 if (doc.querySelector('.kejian,.slide-wrap,.ppt-container,.article-content') && ticks >= 4) return 'done';
                 return '';

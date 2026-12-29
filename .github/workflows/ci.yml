@@ -1,0 +1,45 @@
+name: Full Test Suite
+
+on:
+  push:
+    branches: [main, 'feat/**', 'fix/**']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  full-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm install --no-package-lock
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Build and verify userscript bundle
+        run: |
+          npm run build
+          node scripts/verify-package.cjs
+
+      - name: Run unit test suite
+        run: npm test
+
+      - name: Run coverage test suite
+        run: npm run test:coverage
+
+      - name: Run full Playwright UI regression suite
+        run: npm run test:ui

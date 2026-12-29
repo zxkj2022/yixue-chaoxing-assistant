@@ -269,6 +269,7 @@ function createCourseRunner({ context, transport, settings, bank, questions, emi
                 const normalizedType = moduleName === 'insertbook' ? 'book'
                     : moduleName === 'insertaudio' ? 'audio'
                     : moduleName === 'insertread' ? 'read'
+                    : moduleName === 'insertbbs' ? 'insertbbs'
                     : item.task?.type;
                 const task = normalizedType && normalizedType !== item.task?.type ? { ...item.task, type: normalizedType } : item.task;
                 const name = (moduleName === 'insertbook' && task.property.bookname) || task?.property?.name || task?.property?.title || task?.type || '未知任务';
@@ -294,6 +295,25 @@ function createCourseRunner({ context, transport, settings, bank, questions, emi
                     }
                     else if (!challenge && cacheMeta && taskCache?.has?.(cacheMeta)) {
                         log('命中本地已完成缓存，自动跳过：' + name, 'success'); result = 'confirmed';
+                    }
+                    else if (task.type === 'insertbbs' && task.job) {
+                        if (settings.get('discussTaskWait', false) === true) {
+                            const waitLabel = '检测到需手动回复的讨论/话题任务（' + name + '），脚本不会代你发帖，请在学习通手动回复完成后将自动继续。';
+                            emit({ type: 'attention', kind: 'discuss', reason: 'chaoxing-discuss-wait', label: waitLabel });
+                            log(waitLabel, 'warning', key);
+                            let resolved = false;
+                            while (!resolved) {
+                                await waitForTask(15000, signal);
+                                if (settings.get('discussTaskWait', false) !== true) break;
+                                if (await verifyCompletion(item)) { resolved = true; break; }
+                            }
+                            result = resolved ? 'confirmed' : 'skipped';
+                            if (resolved) log('已确认讨论任务完成：' + name, 'success', key);
+                            else log('已关闭讨论任务停留，跳过继续：' + name, 'skipped', key);
+                        } else {
+                            log('检测到需手动回复的讨论/话题任务，已按设置跳过继续：' + name, 'skipped', key);
+                            result = 'skipped';
+                        }
                     }
                     else if ((!task.job && !nonJobWork) || !registration || !settings.get(registration.setting, true)) { log('已跳过任务：' + name, 'skipped', key); result = 'skipped'; }
                     else {

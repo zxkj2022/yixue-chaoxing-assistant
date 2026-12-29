@@ -92,7 +92,26 @@ async function bootstrap({ restored = false } = {}) {
     collection = createCollection({ bank, store, collect: collectQuestions, document, hostname: location.hostname });
     const updates = createUpdateChecker({ request: details => GM_xmlhttpRequest(details), store });
     lifetime.add(() => updates.destroy());
-    ui = createUi({ document, window, bank, access, settings, updates, answerCache, onTokenSaved: () => collection.send() });
+    const openTab = url => {
+        if (typeof GM_openInTab === 'function') return GM_openInTab(url, { active: true, insert: true });
+        return window.open(url, '_blank', 'noopener,noreferrer');
+    };
+    ui = createUi({ document, window, bank, access, settings, updates, answerCache, openTab, onTokenSaved: () => collection.send() });
+    if (typeof GM_addValueChangeListener === 'function') {
+        try {
+            const tokenListenerId = GM_addValueChangeListener('shenchanranToken', (_name, _oldValue, _newValue, remote) => {
+                if (remote !== false && bank.syncExternalToken?.()) void collection.send().catch(() => {});
+            });
+            lifetime.add(() => {
+                if (typeof GM_removeValueChangeListener === 'function' && tokenListenerId !== undefined) {
+                    try { GM_removeValueChangeListener(tokenListenerId); } catch (_) {}
+                }
+            });
+        } catch (_) {}
+    }
+    lifetime.listen(document, 'visibilitychange', () => {
+        if (!document.hidden && bank.syncExternalToken?.()) void collection.send().catch(() => {});
+    });
     if (releaseDashboardPage) lifetime.add(releaseDashboardPage);
     if (window.top === window) void updates.check();
     let menu = menuTargets.get(window);
