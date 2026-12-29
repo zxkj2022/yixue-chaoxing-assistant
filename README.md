@@ -6,13 +6,13 @@
 
 **自动答题 ｜ OAuth 一键同步 Token ｜ 全能刷课 ｜ 海量题库 ｜ 37+ 平台一站式覆盖**
 
-[![Version](https://img.shields.io/badge/版本-v1.2.3-2563eb?style=flat-square)](https://raw.githubusercontent.com/zxkj2022/yixue-chaoxing-assistant/main/dist/%E6%98%93%E5%AD%A6%E8%B6%85%E6%98%9F%E5%AD%A6%E4%B9%A0%E9%80%9A%E5%8A%A9%E6%89%8B.user.js)
+[![Version](https://img.shields.io/badge/版本-v1.2.3.1-2563eb?style=flat-square)](https://raw.githubusercontent.com/zxkj2022/yixue-chaoxing-assistant/main/dist/%E6%98%93%E5%AD%A6%E8%B6%85%E6%98%9F%E5%AD%A6%E4%B9%A0%E9%80%9A%E5%8A%A9%E6%89%8B.user.js)
 [![Platforms](https://img.shields.io/badge/已适配平台-37%2B%20个主流网课平台-10b981?style=flat-square)](#-已适配平台一览按平台名或网址快速查找)
 [![Zero Deps](https://img.shields.io/badge/安全特性-无外部第三方依赖-0ea5e9?style=flat-square)](#-安全隐私与稳定守护)
 [![Managers](https://img.shields.io/badge/支持管理器-ScriptCat%20%7C%20Tampermonkey-f59e0b?style=flat-square)](#-安装与快速上手)
 [![License](https://img.shields.io/badge/许可协议-禁止二开-ef4444?style=flat-square)](#%EF%B8%8F-免责声明)
 
-[⚡ 一键安装脚本（v1.2.3）](https://raw.githubusercontent.com/zxkj2022/yixue-chaoxing-assistant/main/dist/%E6%98%93%E5%AD%A6%E8%B6%85%E6%98%9F%E5%AD%A6%E4%B9%A0%E9%80%9A%E5%8A%A9%E6%89%8B.user.js) ·
+[⚡ 一键安装脚本（v1.2.3.1）](https://raw.githubusercontent.com/zxkj2022/yixue-chaoxing-assistant/main/dist/%E6%98%93%E5%AD%A6%E8%B6%85%E6%98%9F%E5%AD%A6%E4%B9%A0%E9%80%9A%E5%8A%A9%E6%89%8B.user.js) ·
 [🌐 官方网站](https://www.yxzs.love/) ·
 [🐱 脚本猫发布页](https://scriptcat.org/zh-CN/script-show-page/8747) ·
 [💬 交流反馈 QQ 群：952042950](#-反馈与支持)
@@ -188,7 +188,7 @@ flowchart LR
 - 🐱 **[ScriptCat（脚本猫）](https://docs.scriptcat.org/)**（推荐）
 - 🐵 **[Tampermonkey（篡改猴）](https://www.tampermonkey.net/)**
 
-### 第二步：一键安装易学网课助手（v1.2.3）
+### 第二步：一键安装易学网课助手（v1.2.3.1）
 - 👉 **[点击此处直接安装（GitHub 最新版）](https://raw.githubusercontent.com/zxkj2022/yixue-chaoxing-assistant/main/dist/%E6%98%93%E5%AD%A6%E8%B6%85%E6%98%9F%E5%AD%A6%E4%B9%A0%E9%80%9A%E5%8A%A9%E6%89%8B.user.js)**
 - 🐱 **[前往 ScriptCat 发布页安装](https://scriptcat.org/zh-CN/script-show-page/8747)**
 
@@ -216,9 +216,10 @@ flowchart LR
 
 ## 🔄 更新日志
 
-### 🎉 v1.2.3（2026-12-29）—— OAuth 一键授权自动同步 · 37+ 平台全景覆盖 · 6 大主流平台深度升级
+### 🎉 v1.2.3.1（2026-12-29）—— OAuth 一键授权自动同步 · 37+ 平台全景覆盖 · 6 大主流平台深度升级
 - **OAuth Device Flow 一键授权自动同步**：
   - 接入标准免密钥设备码授权流程（`GM_openInTab` 新标签页打开授权页 + 后台智能轮询 + 切页即时唤醒），弹窗内**一键授权按钮与手动粘贴输入框同时可见**。
+  - 新增 `api.sanzwk.com` → `tk.sanzwk.com` 自动回退容灾机制，避免接口节点 404 或网络抖动影响授权；授权失败时自动清理残留提示。
   - 新增 `GM_addValueChangeListener` 跨标签页实时同步：任意标签页授权后，所有已打开的网课/控制台页面自动刷新额度与 AI 状态并关闭引导弹窗。
   - 严格校验 `authorize_url` 受信任域名、`device_code` 零持久化，不新增题库页 `@match` 权限。
 - **新增 13 组省市专技与高校继续教育平台（生态扩展至 37+ 平台）**：

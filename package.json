@@ -1,6 +1,6 @@
 {
   "name": "yixue-assistant-userscript",
-  "version": "1.2.3",
+  "version": "1.2.3.1",
   "private": true,
   "engines": {
     "node": ">=22.18.0"
