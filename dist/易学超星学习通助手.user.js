@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name          超星学习通｜知到智慧树 免费网课助手 - 易学 网课助手｜自动答题｜免费搜题｜全能刷课｜海量题库
 // @namespace     易学团队
-// @version       1.2.2
-// @description   超星学习通、知到智慧树免费网课助手（刷课脚本）：自动刷课、自动答题、视频倍速、多课队列连刷、人脸/验证码智能提醒、解除复制粘贴限制，题库 + AI 双引擎支持免费搜题与智能填答。同时支持雨课堂、中国大学MOOC、智慧职教、学堂在线、U校园、WE Learn、青书学堂、出头科技、国家开放大学、安全微伴、优学院（ulearning.cn）、酷学院（coolcollege.cn）、网梯（webtrn.cn）、蓝墨云班课、景德镇艺术职业学院（o-learn.cn）、绎通云、山东专技、西财在线、成都职业培训网络学院、华医网（91huayi.com）、举名教育（jumingedu.com）、河南继续医学教育（henanyixue.com）｜超星字体加密解析｜严格域名白名单零外部依赖
+// @version       1.2.3
+// @description   超星学习通、知到智慧树免费网课助手（刷课脚本）：自动刷课、自动答题、视频倍速、多课队列连刷、人脸/验证码智能提醒、解除复制粘贴限制，题库 + AI 双引擎支持 OAuth 一键授权自动同步 Token。全面支持雨课堂、中国大学MOOC、智慧职教、学堂在线、U校园、WE Learn、青书学堂、出头科技、国家开放大学、安全微伴、优学院、酷学院、网梯、蓝墨云班课、景德镇艺术职业学院、绎通云、山东专技、西财在线、成都职业培训网络学院、华医网、举名教育、河南继续医学教育、浙江在线开放课程（zjooc.cn）、呼伦贝尔专技（chinahrt.cn）、四川干部网络学院、湖北专技（chinamde.cn）、福建开大三明学院、弘成学起Plus 通用（sccchina.net/chinaedu.net/鲁东/山东第一医大/智城/杭电）、小象学习、上海大学继教、智慧航安、亿学宝、人社优培等 37+ 平台｜超星字体加密解析｜严格域名白名单零外部依赖
 // @author        三街网络
 // @copyright     2026 三街网络，保留所有权利
 // @antifeature   payment 脚本本身免费使用，题库查询及 AI 服务可能收费，具体以题库积分或会员套餐规则为准；可关闭答题功能。
@@ -43,6 +43,26 @@
 // @match         *://*.91huayi.com/*
 // @match         *://*.jumingedu.com/*
 // @match         *://*.henanyixue.com/*
+// @match         *://*.zjooc.cn/*
+// @match         *://hlbe.chinahrt.cn/*
+// @match         *://*.chinahrt.cn/*
+// @match         *://web.scgb.gov.cn/*
+// @match         *://*.chinamde.cn/*
+// @match         *://*.chinamde.net.cn/*
+// @match         *://*.smjyxy.cn/*
+// @match         *://*.sccchina.net/*
+// @match         *://*.chinaedu.net/*
+// @match         *://*.ludong.tv/*
+// @match         *://cjmanagerjxjy.sdfmu.edu.cn/*
+// @match         *://*.zhichenghz.com/*
+// @match         *://cjyw.hdu.edu.cn/*
+// @match         *://*.xiaoxiangedu.com/*
+// @match         *://*.learnin.com.cn/*
+// @match         *://*.icce.shu.edu.cn/*
+// @match         *://*.smartirsecurity.com/*
+// @match         *://yxb4student.yxbyun.com/*
+// @match         *://*.yxbyun.com/*
+// @match         *://rsyp.12333k.cn/*
 // @match         *://mooc.s.ecust.edu.cn/*
 // @match         *://mooc1.cqrspx.cn/*
 // @match         *://mooc1.cugbonline.cn/*
@@ -83,6 +103,7 @@
 // @match         *://webvpn.ahmu.edu.cn/*
 // @grant         unsafeWindow
 // @grant         GM_xmlhttpRequest
+// @grant         GM_openInTab
 // @grant         GM_info
 // @grant         GM_getValue
 // @grant         GM_setValue
@@ -116,6 +137,25 @@
 // @connect       91huayi.com
 // @connect       jumingedu.com
 // @connect       henanyixue.com
+// @connect       zjooc.cn
+// @connect       chinahrt.cn
+// @connect       web.scgb.gov.cn
+// @connect       api.scgb.gov.cn
+// @connect       chinamde.cn
+// @connect       chinamde.net.cn
+// @connect       smjyxy.cn
+// @connect       sccchina.net
+// @connect       chinaedu.net
+// @connect       ludong.tv
+// @connect       sdfmu.edu.cn
+// @connect       zhichenghz.com
+// @connect       hdu.edu.cn
+// @connect       xiaoxiangedu.com
+// @connect       learnin.com.cn
+// @connect       icce.shu.edu.cn
+// @connect       smartirsecurity.com
+// @connect       yxbyun.com
+// @connect       rsyp.12333k.cn
 // @connect       api.sanzwk.com
 // @connect       tk.sanzwk.com
 // @connect       yixue.zy1314520.eu.org
@@ -161,6 +201,17 @@ const SEARCH_CONFLICT_RETRY_MS = 1500;
 const SEARCH_RATE_LIMIT_BASE_MS = 2000;
 const SEARCH_MAX_RETRIES = 2;
 const DELIVERED_CACHE_LIMIT = 200;
+const OAUTH_CLIENT_ID = 'app_ys_dcb264a867e45f67';
+const OAUTH_ALLOWED_HOSTS = new Set(['tk.sanzwk.com', 'api.sanzwk.com']);
+const isSafeAuthorizeUrl = raw => {
+    try {
+        const url = new URL(String(raw || ''));
+        if (url.protocol !== 'https:' || url.username || url.password) return '';
+        return OAUTH_ALLOWED_HOSTS.has(url.hostname.toLowerCase()) ? url.href : '';
+    } catch (_) {
+        return '';
+    }
+};
 const BANK_TYPE_ALIASES = Object.freeze({
     '0': 'single', single: 'single', choice: 'single', 单选题: 'single', 单选: 'single',
     '1': 'multiple', multiple: 'multiple', multi: 'multiple', 多选题: 'multiple', 多选: 'multiple', 不定项: 'multiple', 不定项选择: 'multiple', 不定项选择题: 'multiple',
@@ -542,7 +593,7 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
             delete latest[identity];
             setValue(pendingKey, latest);
         };
-        const messages = { 401: '搜题 Token 无效或已撤销，请重新设置。', 402: '题库额度不足，请到题库网站充值后刷新额度再试。', 403: '账户停用或当前查询未获授权，请到题库网站查看。', 429: '题库查询过于频繁，请稍后重试。' };
+        const messages = { 401: '搜题 Token 无效或已撤销，请点击“连接题库”重新授权或设置。', 402: '题库额度不足，请到题库网站充值后刷新额度再试。', 403: '账户停用或当前查询未获授权，请到题库网站查看。', 429: '题库查询过于频繁，请稍后重试。' };
         if (messages[response.status]) {
             if (response.status !== 429) forget();
             blocked = fail(messages[response.status], true);
@@ -591,8 +642,125 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
         rememberDelivered(idempotencyKey, result);
         return result;
     };
+    const startOAuthDeviceFlow = async ({ signal, clientId = OAUTH_CLIENT_ID } = {}) => {
+        const bodyPayload = clientId ? { client_id: String(clientId).trim() } : {};
+        const response = await jsonRequest('/api/v1/oauth/device-code', { method: 'POST', body: bodyPayload, timeout: 15000, signal });
+        if (response.aborted || signal?.aborted) throw abortError('已取消授权');
+        if (response.status === 429) throw new Error('授权请求过于频繁，请稍后再试或直接手动粘贴 Token。');
+        if (response.status !== 200 || !response.body) {
+            const detail = typeof response.body?.detail === 'string' ? response.body.detail : '';
+            throw new Error(detail || requestErrorLabel(response, '申请授权码失败，请稍后重试。'));
+        }
+        const deviceCode = typeof response.body.device_code === 'string' ? response.body.device_code.trim() : '';
+        const code = typeof response.body.code === 'string' ? response.body.code.trim() : '';
+        const authorizeUrl = isSafeAuthorizeUrl(response.body.authorize_url);
+        if (!deviceCode || !code || !authorizeUrl) {
+            throw new Error('题库返回的授权地址或授权码无效，请稍后重试。');
+        }
+        const expiresIn = Math.max(30, Math.min(1800, Number(response.body.expires_in) || 300));
+        const interval = Math.max(2, Math.min(30, Number(response.body.interval) || 2));
+        return { deviceCode, code, authorizeUrl, expiresIn, interval };
+    };
+    const pollOAuthDeviceToken = async (deviceCode, { signal } = {}) => {
+        const response = await jsonRequest('/api/v1/oauth/token?device_code=' + encodeURIComponent(String(deviceCode || '')), { method: 'GET', timeout: 15000, signal });
+        if (response.aborted || signal?.aborted) throw abortError('已取消授权');
+        if (response.status === 429) return { status: 'rate_limited' };
+        if (response.status === 200 && response.body) {
+            const status = response.body.status;
+            if (status === 'approved') {
+                const token = typeof response.body.token === 'string' ? response.body.token.trim() : '';
+                if (!isValidToken(token)) throw new Error('题库返回的授权 Token 格式无效，请重新授权。');
+                return { status: 'approved', token };
+            }
+            if (status === 'expired') return { status: 'expired' };
+            if (status === 'pending') return { status: 'pending' };
+        }
+        if (response.status === 0 || response.status >= 500) {
+            return { status: 'retryable_error', message: requestErrorLabel(response) };
+        }
+        const detail = typeof response.body?.detail === 'string' ? response.body.detail : '';
+        throw new Error(detail || requestErrorLabel(response, '查询授权状态失败，请重试。'));
+    };
+    const waitPollWindow = (ms, { signal, wait, document: doc, lastPollAt } = {}) => {
+        if (!doc || typeof doc.addEventListener !== 'function') return wait(ms, signal);
+        return new Promise((resolve, reject) => {
+            let done = false;
+            const cleanup = () => {
+                if (done) return;
+                done = true;
+                clearTimeout(timer);
+                signal?.removeEventListener('abort', onAbort);
+                doc.removeEventListener('visibilitychange', onVisible);
+            };
+            const onAbort = () => { cleanup(); reject(signal?.reason || abortError('已取消授权')); };
+            const onVisible = () => {
+                if (doc.hidden) return;
+                if (now() - (lastPollAt || 0) >= 1500) { cleanup(); resolve(); }
+            };
+            if (signal?.aborted) { onAbort(); return; }
+            const timer = setTimeout(() => { cleanup(); resolve(); }, ms);
+            signal?.addEventListener('abort', onAbort, { once: true });
+            doc.addEventListener('visibilitychange', onVisible);
+        });
+    };
+    const authorizeWithOAuth = async ({ openTab, onOpened, onStatus, signal, wait = delay, document: doc, clientId = OAUTH_CLIENT_ID } = {}) => {
+        const flow = await startOAuthDeviceFlow({ signal, clientId });
+        try { openTab?.(flow.authorizeUrl); } catch (_) {}
+        onOpened?.({ code: flow.code, authorizeUrl: flow.authorizeUrl, expiresIn: flow.expiresIn, interval: flow.interval });
+        const deadline = now() + flow.expiresIn * 1000;
+        let pollMs = Math.max(2000, flow.interval * 1000);
+        let transientErrors = 0;
+        let lastPollAt = now();
+        while (now() < deadline) {
+            if (signal?.aborted) throw abortError('已取消授权');
+            const remainingMs = Math.min(pollMs, Math.max(100, deadline - now()));
+            await waitPollWindow(remainingMs, { signal, wait, document: doc, lastPollAt });
+            if (signal?.aborted) throw abortError('已取消授权');
+            lastPollAt = now();
+            const polled = await pollOAuthDeviceToken(flow.deviceCode, { signal });
+            if (polled.status === 'approved') {
+                setToken(polled.token);
+                onStatus?.({ status: 'approved' });
+                return polled.token;
+            }
+            if (polled.status === 'expired') {
+                onStatus?.({ status: 'expired' });
+                throw new Error('授权已过期或被取消，请重新发起授权。');
+            }
+            if (polled.status === 'rate_limited') {
+                pollMs = Math.min(10000, Math.round(pollMs * 1.5));
+                onStatus?.({ status: 'pending', remainingSeconds: Math.max(0, Math.ceil((deadline - now()) / 1000)) });
+                continue;
+            }
+            if (polled.status === 'retryable_error') {
+                transientErrors++;
+                if (transientErrors >= 5) throw new Error(polled.message || '网络连接异常，未能获取授权结果。');
+                continue;
+            }
+            transientErrors = 0;
+            onStatus?.({ status: 'pending', remainingSeconds: Math.max(0, Math.ceil((deadline - now()) / 1000)) });
+        }
+        onStatus?.({ status: 'expired' });
+        throw new Error('等待授权超时，请重新点击一键授权。');
+    };
+    const syncExternalToken = () => {
+        const nextIdentity = currentBalanceIdentity();
+        const changed = (balanceIdentity && balanceIdentity !== nextIdentity) || (capabilityIdentity && capabilityIdentity !== nextIdentity) || (!balanceIdentity && Boolean(getToken()));
+        if (!changed) return false;
+        blocked = null;
+        deliveredCache.clear();
+        usage = '尚未查询题目';
+        resetBalance();
+        if (getToken()) {
+            void refreshBalance().catch(() => {});
+            void refreshCapabilities().catch(() => {});
+        }
+        return true;
+    };
     return {
-        base, routeState, website: () => legacyBase, getToken, setToken, isValidToken, search, usageLabel: () => usage, resume: () => { blocked = null; },
+        base, routeState, website: () => legacyBase, oauthClientId: OAUTH_CLIENT_ID,
+        getToken, setToken, isValidToken, syncExternalToken, search, usageLabel: () => usage, resume: () => { blocked = null; },
+        startOAuthDeviceFlow, pollOAuthDeviceToken, authorizeWithOAuth,
         refreshBalance, balanceState, balanceLabel, refreshCapabilities, capabilitiesState, capabilitiesLabel,
         onBalanceChange: listener => { balanceListeners.add(listener); return () => balanceListeners.delete(listener); },
         health: async () => { const result = await jsonRequest('/api/health', { timeout: 10000 }); return result.status === 200 && result.body?.status === 'ok'; },
@@ -928,7 +1096,26 @@ async function bootstrap({ restored = false } = {}) {
     collection = createCollection({ bank, store, collect: collectQuestions, document, hostname: location.hostname });
     const updates = createUpdateChecker({ request: details => GM_xmlhttpRequest(details), store });
     lifetime.add(() => updates.destroy());
-    ui = createUi({ document, window, bank, access, settings, updates, answerCache, onTokenSaved: () => collection.send() });
+    const openTab = url => {
+        if (typeof GM_openInTab === 'function') return GM_openInTab(url, { active: true, insert: true });
+        return window.open(url, '_blank', 'noopener,noreferrer');
+    };
+    ui = createUi({ document, window, bank, access, settings, updates, answerCache, openTab, onTokenSaved: () => collection.send() });
+    if (typeof GM_addValueChangeListener === 'function') {
+        try {
+            const tokenListenerId = GM_addValueChangeListener('shenchanranToken', (_name, _oldValue, _newValue, remote) => {
+                if (remote !== false && bank.syncExternalToken?.()) void collection.send().catch(() => {});
+            });
+            lifetime.add(() => {
+                if (typeof GM_removeValueChangeListener === 'function' && tokenListenerId !== undefined) {
+                    try { GM_removeValueChangeListener(tokenListenerId); } catch (_) {}
+                }
+            });
+        } catch (_) {}
+    }
+    lifetime.listen(document, 'visibilitychange', () => {
+        if (!document.hidden && bank.syncExternalToken?.()) void collection.send().catch(() => {});
+    });
     if (releaseDashboardPage) lifetime.add(releaseDashboardPage);
     if (window.top === window) void updates.check();
     let menu = menuTargets.get(window);
@@ -3282,7 +3469,7 @@ module.exports = { createScriptGuard, hasForeignScript };
 const defaults = Object.freeze({
     doVideo: true, doDocument: true, doLive: true, doWork: true, doRenwu: false, doNoMission: false,
     doAI: true, autoSubmit: true, keepAwake: true, bgAudioKeepAlive: true,
-    unlockClipboard: true, alertSound: true, alertNotify: true,
+    unlockClipboard: true, alertSound: true, alertNotify: true, discussTaskWait: false,
     // 本地后台守护进程（127.0.0.1:6503/add）仅支持在代码内手动开启，不在 UI 展示
     localDaemonEnabled: false, localDaemonUrl: 'http://127.0.0.1:6503/add',
     autoNextQuestion: true, autoMastery: false,
@@ -3514,8 +3701,8 @@ module.exports = { createUpdateChecker, readManifest, compareVersions };
 module.exports = {
     "name": "超星学习通｜知到智慧树 免费网课助手 - 易学 网课助手｜自动答题｜免费搜题｜全能刷课｜海量题库",
     "namespace": "易学团队",
-    "version": "1.2.2",
-    "description": "超星学习通、知到智慧树免费网课助手（刷课脚本）：自动刷课、自动答题、视频倍速、多课队列连刷、人脸/验证码智能提醒、解除复制粘贴限制，题库 + AI 双引擎支持免费搜题与智能填答。同时支持雨课堂、中国大学MOOC、智慧职教、学堂在线、U校园、WE Learn、青书学堂、出头科技、国家开放大学、安全微伴、优学院（ulearning.cn）、酷学院（coolcollege.cn）、网梯（webtrn.cn）、蓝墨云班课、景德镇艺术职业学院（o-learn.cn）、绎通云、山东专技、西财在线、成都职业培训网络学院、华医网（91huayi.com）、举名教育（jumingedu.com）、河南继续医学教育（henanyixue.com）｜超星字体加密解析｜严格域名白名单零外部依赖",
+    "version": "1.2.3",
+    "description": "超星学习通、知到智慧树免费网课助手（刷课脚本）：自动刷课、自动答题、视频倍速、多课队列连刷、人脸/验证码智能提醒、解除复制粘贴限制，题库 + AI 双引擎支持 OAuth 一键授权自动同步 Token。全面支持雨课堂、中国大学MOOC、智慧职教、学堂在线、U校园、WE Learn、青书学堂、出头科技、国家开放大学、安全微伴、优学院、酷学院、网梯、蓝墨云班课、景德镇艺术职业学院、绎通云、山东专技、西财在线、成都职业培训网络学院、华医网、举名教育、河南继续医学教育、浙江在线开放课程（zjooc.cn）、呼伦贝尔专技（chinahrt.cn）、四川干部网络学院、湖北专技（chinamde.cn）、福建开大三明学院、弘成学起Plus 通用（sccchina.net/chinaedu.net/鲁东/山东第一医大/智城/杭电）、小象学习、上海大学继教、智慧航安、亿学宝、人社优培等 37+ 平台｜超星字体加密解析｜严格域名白名单零外部依赖",
     "author": "三街网络",
     "copyright": "2026 三街网络，保留所有权利",
     "antifeature": [
@@ -3559,6 +3746,26 @@ module.exports = {
         "*://*.91huayi.com/*",
         "*://*.jumingedu.com/*",
         "*://*.henanyixue.com/*",
+        "*://*.zjooc.cn/*",
+        "*://hlbe.chinahrt.cn/*",
+        "*://*.chinahrt.cn/*",
+        "*://web.scgb.gov.cn/*",
+        "*://*.chinamde.cn/*",
+        "*://*.chinamde.net.cn/*",
+        "*://*.smjyxy.cn/*",
+        "*://*.sccchina.net/*",
+        "*://*.chinaedu.net/*",
+        "*://*.ludong.tv/*",
+        "*://cjmanagerjxjy.sdfmu.edu.cn/*",
+        "*://*.zhichenghz.com/*",
+        "*://cjyw.hdu.edu.cn/*",
+        "*://*.xiaoxiangedu.com/*",
+        "*://*.learnin.com.cn/*",
+        "*://*.icce.shu.edu.cn/*",
+        "*://*.smartirsecurity.com/*",
+        "*://yxb4student.yxbyun.com/*",
+        "*://*.yxbyun.com/*",
+        "*://rsyp.12333k.cn/*",
         "*://mooc.s.ecust.edu.cn/*",
         "*://mooc1.cqrspx.cn/*",
         "*://mooc1.cugbonline.cn/*",
@@ -3601,6 +3808,7 @@ module.exports = {
     "grant": [
         "unsafeWindow",
         "GM_xmlhttpRequest",
+        "GM_openInTab",
         "GM_info",
         "GM_getValue",
         "GM_setValue",
@@ -3636,6 +3844,25 @@ module.exports = {
         "91huayi.com",
         "jumingedu.com",
         "henanyixue.com",
+        "zjooc.cn",
+        "chinahrt.cn",
+        "web.scgb.gov.cn",
+        "api.scgb.gov.cn",
+        "chinamde.cn",
+        "chinamde.net.cn",
+        "smjyxy.cn",
+        "sccchina.net",
+        "chinaedu.net",
+        "ludong.tv",
+        "sdfmu.edu.cn",
+        "zhichenghz.com",
+        "hdu.edu.cn",
+        "xiaoxiangedu.com",
+        "learnin.com.cn",
+        "icce.shu.edu.cn",
+        "smartirsecurity.com",
+        "yxbyun.com",
+        "rsyp.12333k.cn",
         "api.sanzwk.com",
         "tk.sanzwk.com",
         "yixue.zy1314520.eu.org",
@@ -4395,6 +4622,7 @@ function createCourseRunner({ context, transport, settings, bank, questions, emi
                 const normalizedType = moduleName === 'insertbook' ? 'book'
                     : moduleName === 'insertaudio' ? 'audio'
                     : moduleName === 'insertread' ? 'read'
+                    : moduleName === 'insertbbs' ? 'insertbbs'
                     : item.task?.type;
                 const task = normalizedType && normalizedType !== item.task?.type ? { ...item.task, type: normalizedType } : item.task;
                 const name = (moduleName === 'insertbook' && task.property.bookname) || task?.property?.name || task?.property?.title || task?.type || '未知任务';
@@ -4420,6 +4648,25 @@ function createCourseRunner({ context, transport, settings, bank, questions, emi
                     }
                     else if (!challenge && cacheMeta && taskCache?.has?.(cacheMeta)) {
                         log('命中本地已完成缓存，自动跳过：' + name, 'success'); result = 'confirmed';
+                    }
+                    else if (task.type === 'insertbbs' && task.job) {
+                        if (settings.get('discussTaskWait', false) === true) {
+                            const waitLabel = '检测到需手动回复的讨论/话题任务（' + name + '），脚本不会代你发帖，请在学习通手动回复完成后将自动继续。';
+                            emit({ type: 'attention', kind: 'discuss', reason: 'chaoxing-discuss-wait', label: waitLabel });
+                            log(waitLabel, 'warning', key);
+                            let resolved = false;
+                            while (!resolved) {
+                                await waitForTask(15000, signal);
+                                if (settings.get('discussTaskWait', false) !== true) break;
+                                if (await verifyCompletion(item)) { resolved = true; break; }
+                            }
+                            result = resolved ? 'confirmed' : 'skipped';
+                            if (resolved) log('已确认讨论任务完成：' + name, 'success', key);
+                            else log('已关闭讨论任务停留，跳过继续：' + name, 'skipped', key);
+                        } else {
+                            log('检测到需手动回复的讨论/话题任务，已按设置跳过继续：' + name, 'skipped', key);
+                            result = 'skipped';
+                        }
                     }
                     else if ((!task.job && !nonJobWork) || !registration || !settings.get(registration.setting, true)) { log('已跳过任务：' + name, 'skipped', key); result = 'skipped'; }
                     else {
@@ -4888,13 +5135,29 @@ const LONGTAIL_SPECS = [
         watch: {
             maxRate: 2,
             allowedRates: [0.5, 1, 1.25, 1.5, 2],
-            playSelectors: ['.vjs-big-play-button', '.vjs-play-control.vjs-paused', '[class*="big-play"]'],
+            playSelectors: ['.vjs-big-play-button', '.vjs-play-control.vjs-paused', '[class*="big-play"]', '.play-btn'],
             nextSelectors: [],
+            handleQuizPopup: true,
             onDocTask: ({ document, ticks }) => {
-                const finishBtn = [...document.querySelectorAll('button, a')].filter(isElementVisible)
-                    .find(el => /^(?:完成学习|下一步|继续学习)$/.test((el.textContent || '').trim()));
-                if (finishBtn) { finishBtn.click(); return 'progress'; }
-                return ticks >= 6 && document.querySelector('.course-content, .page-container') ? 'done' : '';
+                // 互动微课分支：优先触发未点过的热点/卡片/知识弹层、开始/继续/下一步/提交/完成/返回列表按钮
+                const pageWhBtn = [...document.querySelectorAll('.page-WH button, .page-WH [class*="btn"], [class*="page-wh"] button, [class*="submit-btn"], .btn-submit')]
+                    .filter(isElementVisible)
+                    .find(el => !el.disabled && /提交|确认|确定|完成|继续/.test((el.textContent || '').trim()));
+                if (pageWhBtn) { pageWhBtn.click(); return 'progress'; }
+                const actionBtn = [...document.querySelectorAll('button, a, [role="button"], .btn, .start-btn, .next-btn, .continue-btn, .finish-btn')]
+                    .filter(isElementVisible)
+                    .find(el => !el.disabled && /^(?:开始|开始学习|进入学习|下一步|下一页|继续|继续学习|继续播放|完成学习|学完了|返回列表|返回课程|知道了|我知道了|确定|确认|提交)$/.test((el.textContent || '').replace(/\s+/g, '')));
+                if (actionBtn) { actionBtn.click(); return 'progress'; }
+                // 互动微课中的热点/标签卡片（如蚊子/擦伤/中暑/昏厥/扭伤/国土篇/海因里希法则等交互项）
+                const hotspot = [...document.querySelectorAll('[class*="hotspot"]:not(.done):not(.visited), [class*="point-item"]:not(.active):not(.visited), [class*="card-item"]:not(.visited), .interactive-item:not(.visited)')]
+                    .filter(isElementVisible)
+                    .find(el => el.dataset.yixueClicked !== '1');
+                if (hotspot) {
+                    hotspot.dataset.yixueClicked = '1';
+                    hotspot.click();
+                    return 'progress';
+                }
+                return ticks >= 6 && document.querySelector('.course-content, .page-container, .page-WH, .micro-course') ? 'done' : '';
             },
         },
         quiz: DEFAULT_QUIZ_PROFILE,
@@ -5151,6 +5414,356 @@ const LONGTAIL_SPECS = [
             blanks: ['textarea', 'input[type="text"]'],
         },
     },
+    {
+        id: 'zjooc',
+        name: '浙江在线开放课程',
+        hostRe: /(^|\.)zjooc\.cn$/i,
+        quizRe: /\/exam|\/homework|\/quiz|\/test|\/paper|\/assignment/i,
+        studyRe: /\/course|\/study|\/learn|\/ucenter/i,
+        watch: {
+            maxRate: 2,
+            allowedRates: [0.5, 1, 1.25, 1.5, 2],
+            playSelectors: ['.vjs-big-play-button', '.prism-big-play-btn', '[class*="play"]'],
+            nextSelectors: ['.next-btn:not([disabled])'],
+            findNext: ({ document }) => nextInCatalog(
+                document,
+                '.el-menu-item, .catalog-item, .chapter-item',
+                '.is-active, .active, .current',
+                el => /已完成|100%/.test(el.textContent || '') || el.classList.contains('done') || Boolean(el.querySelector('.icon-finish, .el-icon-check'))
+            ),
+        },
+        quiz: {
+            roots: ['.common-question .questiono-item', '.questiono-item', '.question-item'],
+            title: ['.questiono-header .processing_img', '.questiono-header h6', '.questiono-header', '.question-title'],
+            type: [],
+            typeFrom: root => {
+                if (root?.querySelector?.('.el-checkbox')) return 'multiple';
+                if (root?.querySelector?.('.el-radio')) {
+                    const texts = [...root.querySelectorAll('.el-radio__label, label.el-radio')].map(el => (el.textContent || '').trim());
+                    if (texts.length === 2 && texts.every(t => /^(?:[A-B][.、\s]*)?(?:正确|错误|对|错|是|否)$/i.test(t))) return 'judge';
+                    return 'single';
+                }
+                if (root?.querySelector?.('textarea, input[type="text"]')) return 'fill';
+                return '';
+            },
+            options: ['label.el-radio', 'label.el-checkbox', '.option-item', 'label'],
+            optionText: ['.el-radio__label', '.el-checkbox__label', '.processing_img'],
+            blanks: ['textarea', 'input[type="text"]'],
+        },
+    },
+    {
+        id: 'chinahrt',
+        name: '呼伦贝尔专技继续教育',
+        hostRe: /(^|\.)chinahrt\.cn$/i,
+        quizRe: /\/exam|\/test|\/paper|\/quiz|exam\.asp/i,
+        studyRe: /onlineVideo\.asp|\/course|\/study|\/video|\/play/i,
+        watch: {
+            maxRate: 4,
+            allowedRates: [1, 1.5, 2, 3, 4],
+            playSelectors: ['.ck-bar-btn-play', '.vjs-big-play-button', '[class*="play"]'],
+            nextSelectors: [],
+            handleQuizPopup: true,
+            findNext: ({ document }) => nextInCatalog(
+                document,
+                '#cc a[vid], .chapter-list a[vid], .catalog-list li',
+                '.active, .current, .on',
+                el => /已完成|100%|已学完/.test(el.textContent || '') || el.classList.contains('done')
+            ),
+        },
+        quiz: DEFAULT_QUIZ_PROFILE,
+    },
+    {
+        id: 'scgb',
+        name: '四川干部网络学院',
+        hostRe: /^web\.scgb\.gov\.cn$/i,
+        quizRe: /\/h5\/evaluation|\/exam|\/test|\/quiz|\/evaluation/i,
+        studyRe: /\/course|\/study|\/play|\/learn/i,
+        watch: {
+            // 按实际播放时长计学时，必须锁定 1 倍速
+            maxRate: 1,
+            allowedRates: [1],
+            playSelectors: ['.vjs-big-play-button', '.vjs-play-control.vjs-paused', '[class*="play"]'],
+            nextSelectors: ['.next-btn:not([disabled])'],
+            handleQuizPopup: true,
+            findNext: ({ document }) => nextInCatalog(
+                document,
+                '.course-list li, .catalog-item, .chapter-item',
+                '.active, .current, .is-active',
+                el => /已完成|100%|已学完/.test(el.textContent || '') || el.classList.contains('done')
+            ),
+        },
+        quiz: {
+            roots: ['.question-item', '.exam-item', '.subject-item', '.van-radio-group', '.van-checkbox-group'],
+            title: ['.question-title', '.subject-title', '.title', 'h4, h3'],
+            type: ['.question-type', '.tag'],
+            options: ['.van-radio', '.van-checkbox', 'label.el-radio', 'label.el-checkbox', '.option-item', 'label'],
+            optionText: ['.van-radio__label', '.van-checkbox__label', '.el-radio__label', '.el-checkbox__label', '.option-text'],
+            blanks: ['textarea', 'input[type="text"]'],
+        },
+    },
+    {
+        id: 'hubeizj',
+        name: '湖北专技继续教育',
+        hostRe: /(^|\.)chinamde\.(?:cn|net\.cn)$/i,
+        quizRe: /\/me\/exams|\/exam|\/test|\/paper/i,
+        studyRe: /\/play|\/me\/courses|\/course|\/study/i,
+        watch: {
+            maxRate: 2,
+            allowedRates: [1, 1.25, 1.5, 2],
+            playSelectors: ['.xgplayer-play', '.xgplayer-start', '.vjs-big-play-button', '[class*="play"]'],
+            nextSelectors: [],
+            findNext: ({ document }) => {
+                // 先自动展开折叠章节
+                for (const header of document.querySelectorAll('.ant-collapse-header[aria-expanded="false"], .el-collapse-item__header:not(.is-active)')) {
+                    if (isElementVisible(header) && header.dataset.yixueExpanded !== '1') {
+                        header.dataset.yixueExpanded = '1';
+                        try { header.click(); } catch (_) {}
+                    }
+                }
+                return nextInCatalog(
+                    document,
+                    '.Play_child_item[data-id], .Play_child_item, .catalog-item',
+                    '.active, .current, [class*="active"]',
+                    el => /已完成|100%|已学完/.test(el.textContent || '') || el.classList.contains('done')
+                );
+            },
+        },
+        quiz: DEFAULT_QUIZ_PROFILE,
+    },
+    {
+        id: 'smjyxy',
+        name: '福建开大三明学院继教',
+        hostRe: /(^|\.)smjyxy\.cn$/i,
+        quizRe: /\/exam|\/homework|\/test|\/quiz|\/paper/i,
+        studyRe: /\/course|\/study|\/learn|\/play|\/video/i,
+        watch: {
+            // 未完成任务点平台禁止倍速时默认按 1 倍速稳妥推进
+            maxRate: 1,
+            allowedRates: [1],
+            playSelectors: ['.vjs-big-play-button', '.prism-big-play-btn', '[class*="play"]'],
+            nextSelectors: ['.next-btn:not([disabled])'],
+            findNext: ({ document }) => nextInCatalog(
+                document,
+                '.catalog-item, .chapter-item, .course-tree li',
+                '.active, .current, .is-active',
+                el => /已完成|100%|已学完/.test(el.textContent || '') || el.classList.contains('done')
+            ),
+        },
+        quiz: DEFAULT_QUIZ_PROFILE,
+    },
+    {
+        id: 'hdu',
+        name: '杭电继续教育',
+        hostRe: /^(?:cjyw\.hdu\.edu\.cn|lmshzdz\.sccchina\.net)$/i,
+        quizRe: /\/oxer|\/exam|\/homework|\/test|\/paper/i,
+        studyRe: /\/course|\/study|\/learn|\/video|\/activity|\/venus/i,
+        watch: {
+            maxRate: 1,
+            allowedRates: [1],
+            playSelectors: ['.vjs-play-control', '.vjs-big-play-button', '[class*="play"]'],
+            nextSelectors: ['.next-btn:not([disabled])'],
+            findNext: ({ window, document }) => {
+                if (typeof window?.autoplay === 'function') return () => window.autoplay();
+                return nextInCatalog(
+                    document,
+                    '.catalog-item, .chapter-item, .activity-item',
+                    '.active, .current',
+                    el => /已完成|100%|已学完/.test(el.textContent || '') || el.classList.contains('done')
+                );
+            },
+        },
+        quiz: {
+            roots: ['.question-item', '.exam-question', '.subject-item', '.ots-question', '.item-box'],
+            title: ['.question-title', '.subject-title', '.stem', '.title', 'h4, h3'],
+            type: ['.question-type', '.subject-type', '.tag'],
+            options: ['label.el-radio', 'label.el-checkbox', '.option-item', 'ul li label', 'label'],
+            optionText: ['.el-radio__label', '.el-checkbox__label', '.option-text'],
+            blanks: ['textarea', 'input[type="text"]', '[contenteditable="true"]'],
+        },
+    },
+    {
+        id: 'ludong',
+        name: '鲁东大学继续教育',
+        hostRe: /(^|\.)ludong\.tv$/i,
+        quizRe: /\/exam|\/homework|\/test|\/paper|\/oxer/i,
+        studyRe: /videolearning|\/course|\/study|\/learn|\/video/i,
+        watch: {
+            maxRate: 2,
+            allowedRates: [1, 1.25, 1.5, 2],
+            playSelectors: ['.vjs-big-play-button', '.prism-big-play-btn', '[class*="play"]'],
+            nextSelectors: ['.next-btn:not([disabled])'],
+            findNext: ({ window, document }) => {
+                if (typeof window?.showRes === 'function' && Array.isArray(window?.courseInfo?.resList)) {
+                    const list = window.courseInfo.resList;
+                    const idx = list.findIndex(item => item.active || item.current);
+                    const next = list[idx + 1];
+                    if (next?.id) return () => window.showRes(next.id);
+                }
+                return nextInCatalog(
+                    document,
+                    '.catalog-item, .chapter-item, .res-item, .video-list li',
+                    '.active, .current, .on',
+                    el => /已完成|100%|已学完/.test(el.textContent || '') || el.classList.contains('done')
+                );
+            },
+        },
+        quiz: DEFAULT_QUIZ_PROFILE,
+    },
+    {
+        id: 'sccchina',
+        name: '弘成学起Plus继续教育',
+        hostRe: /(?:(^|\.)(?:sccchina\.net|chinaedu\.net|zhichenghz\.com)|^cjmanagerjxjy\.sdfmu\.edu\.cn)$/i,
+        quizRe: /\/oxer|\/exam|\/homework|\/test|\/paper|\/quiz/i,
+        studyRe: /\/preview\/index|\/course|\/study|\/learn|\/video|\/rspcourse|\/play/i,
+        watch: {
+            maxRate: 2,
+            allowedRates: [1, 1.25, 1.5, 2],
+            playSelectors: ['.vjs-big-play-button', '.prism-big-play-btn', '.vjs-play-control', '[class*="play"]'],
+            nextSelectors: ['.next-btn:not([disabled])'],
+            findNext: ({ window, document }) => {
+                if (typeof window?.showRes === 'function' && Array.isArray(window?.courseInfo?.resList)) {
+                    const list = window.courseInfo.resList;
+                    const idx = list.findIndex(item => item.active || item.current);
+                    const next = list[idx + 1];
+                    if (next?.id) return () => window.showRes(next.id);
+                }
+                return nextInCatalog(
+                    document,
+                    '.catalog-item, .chapter-item, .res-item, .section-item, .el-tree-node',
+                    '.active, .current, .is-current',
+                    el => /已完成|100%|已学完/.test(el.textContent || '') || el.classList.contains('done')
+                );
+            },
+        },
+        quiz: {
+            roots: ['.question-item', '.exam-question', '.subject-item', '.ots-question', '.question-box', '.topic-item'],
+            title: ['.question-title', '.subject-title', '.stem', '.q-title', '.title', 'h4, h3'],
+            type: ['.question-type', '.subject-type', '.q-type', '.el-tag', '.tag'],
+            options: ['label.el-radio', 'label.el-checkbox', '.ant-radio-wrapper', '.ant-checkbox-wrapper', '.option-item', 'ul li label', 'label'],
+            optionText: ['.el-radio__label', '.el-checkbox__label', '.option-text', '.opt-content'],
+            blanks: ['textarea', 'input[type="text"]', '[contenteditable="true"]'],
+        },
+    },
+    {
+        id: 'xiaoxiang',
+        name: '小象学习平台',
+        hostRe: /(^|\.)xiaoxiangedu\.com$/i,
+        quizRe: /\/exam\/answer|\/exam|\/quiz|\/test|\/paper/i,
+        studyRe: /\/course\/|\/study|\/learn|\/video/i,
+        watch: {
+            // 平台限制 1 倍速按实际播放计进度
+            maxRate: 1,
+            allowedRates: [1],
+            playSelectors: ['.art-state', '.art-icon-play', '.vjs-big-play-button', '[class*="play"]'],
+            nextSelectors: ['.next-btn:not([disabled])'],
+            findNext: ({ document }) => nextInCatalog(
+                document,
+                '.n-tree-node, .chapter-item, .catalog-item',
+                '.n-tree-node--selected, .active, .current',
+                el => /已完成|100%|已学完/.test(el.textContent || '') || el.classList.contains('done')
+            ),
+        },
+        quiz: {
+            roots: ['.question-item', '.exam-question', '.subject-item', '.n-card'],
+            title: ['.question-title', '.subject-title', '.stem', '.title'],
+            type: ['.question-type', '.n-tag', '.tag'],
+            options: ['.n-radio', '.n-checkbox', 'label.el-radio', 'label.el-checkbox', '.option-item', 'label'],
+            optionText: ['.n-radio__label', '.n-checkbox__label', '.el-radio__label', '.el-checkbox__label', '.option-text'],
+            blanks: ['textarea', 'input[type="text"]'],
+        },
+    },
+    {
+        id: 'learnin',
+        name: '上海大学继续教育',
+        hostRe: /(^|\.)(?:learnin\.com\.cn|icce\.shu\.edu\.cn)$/i,
+        quizRe: /\/exam|\/homework|\/quiz|\/test|\/paper/i,
+        studyRe: /\/learn\/|\/course\/|\/study/i,
+        watch: {
+            maxRate: 2,
+            allowedRates: [1, 1.25, 1.5, 2],
+            playSelectors: ['.pv-cover span', '.pv-playpause', '.vjs-big-play-button', '[class*="play"]'],
+            nextSelectors: ['.next-btn:not([disabled])'],
+            onDocTask: ({ document, ticks }) => (ticks >= 4 && document.querySelector('.article-content, .rich-text, .doc-viewer, .pdf-viewer') ? 'done' : ''),
+            findNext: ({ document }) => nextInCatalog(
+                document,
+                '.outline-item, .catalog-item, .chapter-item, .el-menu-item',
+                '.active, .current, .is-active',
+                el => /已完成|100%|已学完/.test(el.textContent || '') || el.classList.contains('done')
+            ),
+        },
+        quiz: DEFAULT_QUIZ_PROFILE,
+    },
+    {
+        id: 'smartir',
+        name: '智慧航安',
+        hostRe: /(^|\.)smartirsecurity\.com$/i,
+        quizRe: /\/exam|\/practice|\/exercise|\/test|\/quiz|\/paper/i,
+        studyRe: /\/study|\/learn|\/course|\/knowledge|\/plan/i,
+        watch: {
+            maxRate: 2,
+            allowedRates: [1, 1.25, 1.5, 2],
+            playSelectors: ['.vjs-big-play-button', '[class*="play"]'],
+            nextSelectors: [],
+            onDocTask: ({ document, ticks }) => {
+                // ASP.NET MVC 知识图文/识图逐页翻页，每页加载时平台自动上报记录
+                const nextBtn = [...document.querySelectorAll('a, button, input[type="button"], input[type="submit"]')]
+                    .filter(isElementVisible)
+                    .find(el => !el.disabled && /^(?:下一页|下一节|下一步|继续学习|完成学习|开始学习)$/.test((el.textContent || el.value || '').replace(/\s+/g, '')));
+                if (nextBtn) { nextBtn.click(); return 'progress'; }
+                return ticks >= 5 && document.querySelector('.knowledge-content, .study-content, .img-viewer, .course-detail') ? 'done' : '';
+            },
+        },
+        quiz: {
+            roots: ['.question-box', '.question-item', '.exam-question', '.subject-item', 'form.exam-form'],
+            title: ['.question-title', '.subject-title', '.stem', '.title', 'h4, h3'],
+            type: ['.question-type', '.subject-type', '.badge', '.tag'],
+            options: ['label.radio', 'label.checkbox', '.option-item', 'ul li label', 'label'],
+            optionText: ['.option-text', 'span'],
+            blanks: ['textarea', 'input[type="text"]'],
+        },
+    },
+    {
+        id: 'yxb',
+        name: '亿学宝云服务平台',
+        hostRe: /(^|\.)yxbyun\.com$/i,
+        quizRe: /\/exam|\/homework|\/test|\/quiz|\/paper|\/unified/i,
+        studyRe: /\/course|\/study|\/learn|\/video|\/chapter/i,
+        watch: {
+            maxRate: 2,
+            allowedRates: [1, 1.25, 1.5, 2],
+            playSelectors: ['.vjs-big-play-button', '.prism-big-play-btn', '[class*="play"]'],
+            nextSelectors: ['.next-btn:not([disabled])'],
+            findNext: ({ document }) => nextInCatalog(
+                document,
+                '.chapter-menu-item, .el-menu-item, .catalog-item, .chapter-item',
+                '.is-active, .active, .current',
+                el => /已完成|100%|已学完/.test(el.textContent || '') || el.classList.contains('done')
+            ),
+        },
+        quiz: DEFAULT_QUIZ_PROFILE,
+    },
+    {
+        id: 'rsyp',
+        name: '人社优培',
+        hostRe: /^rsyp\.12333k\.cn$/i,
+        quizRe: /\/train-exam|\/exam|\/test|\/paper/i,
+        studyRe: /\/train-detail-course|\/studyVideo|\/course|\/study/i,
+        watch: {
+            // 平台支持前台自动播放最高 1.5 倍速
+            maxRate: 1.5,
+            allowedRates: [1, 1.25, 1.5],
+            playSelectors: ['.prism-big-play-btn', '.prism-play-btn', '.vjs-big-play-button', '[class*="play"]'],
+            nextSelectors: [],
+            handleQuizPopup: true,
+            findNext: ({ document }) => nextInCatalog(
+                document,
+                '.catalog-item',
+                '.active, .current, .is-active',
+                el => /已完成|100%|已学完/.test(el.textContent || '') || el.classList.contains('done')
+            ),
+        },
+        quiz: DEFAULT_QUIZ_PROFILE,
+    },
 ];
 
 function classifyBySpec(spec, href) {
@@ -5243,7 +5856,7 @@ function classifyMooc163(href) {
         if (!/(^|\.)icourse163\.org$/i.test(url.hostname)) return '';
         const full = url.pathname + url.hash + url.search;
         if (/ojhw|examObject|newExam|\/quiz\b|\/hw\b|type=(?:quiz|exam|hw|ojhw)/i.test(full)) return 'quiz';
-        if (/\/learn\/|type=detail/i.test(full)) return 'study';
+        if (/\/mooc\/learn\/|\/learn\/|type=detail/i.test(full)) return 'study';
         return 'entry';
     } catch (_) { return ''; }
 }
@@ -5252,7 +5865,7 @@ function mooc163CourseKey(href) {
     try {
         const url = new URL(href);
         const tid = url.searchParams.get('tid') || url.hash.match(/tid=(\d+)/i)?.[1] || '';
-        const slug = url.pathname.match(/\/learn\/([^/?#]+)/i)?.[1] || '';
+        const slug = url.pathname.match(/\/(?:mooc\/)?learn\/([^/?#]+)/i)?.[1] || '';
         return tid ? `mooc:${tid}` : slug ? `mooc:${slug}` : 'mooc:' + url.pathname;
     } catch (_) { return ''; }
 }
@@ -5261,6 +5874,38 @@ function stripCodeFence(raw) {
     const text = String(raw || '').trim();
     const match = text.match(/```[a-zA-Z0-9_+#-]*\r?\n([\s\S]*?)```/);
     return (match ? match[1] : text).trim();
+}
+
+function dispatchMouseUpClick(el) {
+    if (!el) return false;
+    const view = el.ownerDocument?.defaultView;
+    try {
+        if (typeof view?.MouseEvent === 'function') {
+            el.dispatchEvent(new view.MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
+            el.dispatchEvent(new view.MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0 }));
+        }
+        el.click?.();
+        return true;
+    } catch (_) {
+        try { el.click?.(); return true; } catch (__) { return false; }
+    }
+}
+
+function findMoocLearnNext(doc) {
+    // 新版 /mooc/learn 顺序：同小节内容标签 → 小节下拉下一项 → 章节下拉下一项
+    const tabs = [...doc.querySelectorAll('.learn-unit-tabs-scroll button, .learn-unit-tabs-scroll [role="tab"], [role="tablist"] [role="tab"]')]
+        .filter(el => isElementVisible(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true');
+    if (tabs.length > 1) {
+        const activeIdx = tabs.findIndex(el => el.getAttribute('aria-selected') === 'true' || /\b(?:active|current|selected)\b/i.test(el.className || ''));
+        if (activeIdx >= 0 && activeIdx + 1 < tabs.length) return () => tabs[activeIdx + 1].click();
+    }
+    const dropdownItems = [...doc.querySelectorAll('.j-unit-list li, .j-chapter-list li, [class*="unit-menu"] li, [class*="chapter-menu"] li')]
+        .filter(isElementVisible);
+    if (dropdownItems.length > 1) {
+        const activeIdx = dropdownItems.findIndex(el => /\b(?:active|current|selected)\b/i.test(el.className || ''));
+        if (activeIdx >= 0 && activeIdx + 1 < dropdownItems.length) return () => dropdownItems[activeIdx + 1].click();
+    }
+    return null;
 }
 
 function readOjQuestions(document) {
@@ -5366,13 +6011,44 @@ function createMooc163Adapter({ document, window = document?.defaultView, settin
             nextSelectors: ['.j-next', '[class*="next"]:not([disabled])'],
             captchaSelectors: ['.yidun_popup', '.geetest_panel'],
             onPopup: handleVideoPopup,
+            findNext: ({ document: doc }) => findMoocLearnNext(doc),
             onDocTask: ({ document: doc, ticks }) => {
+                // 新版 /mooc/learn 缩略图文档阅读器（mooc-docs-reader）逐页翻页
+                const thumbs = [...doc.querySelectorAll('.mooc-docs-reader .thumbnail-item, .mooc-docs-reader [class*="thumb-item"], .mooc-docs-reader [class*="thumbnail"]')].filter(isElementVisible);
+                if (thumbs.length > 1) {
+                    const activeIdx = thumbs.findIndex(el => /\b(?:active|current|selected)\b/i.test(el.className || '') || el.getAttribute('aria-current') === 'true');
+                    if (activeIdx >= 0 && activeIdx + 1 < thumbs.length) {
+                        thumbs[activeIdx + 1].click();
+                        return 'progress';
+                    }
+                    if (activeIdx === thumbs.length - 1 && ticks >= 2) return 'done';
+                }
+                // 老版 ux-h5pdfreader：翻页按钮监听 mouseup
+                const h5Next = doc.querySelector('a.ux-h5pdfreader_container_footer_pages_next');
+                if (h5Next && isElementVisible(h5Next) && !h5Next.classList.contains('disable')) {
+                    const curIn = doc.querySelector('input.ux-h5pdfreader_container_footer_pages_in');
+                    const totalText = doc.querySelector('[class*="ux-h5pdfreader_container_footer_pages_total"]')?.textContent || '';
+                    const cur = Number(curIn?.value);
+                    const total = Number((totalText.match(/\d+/) || [])[0]);
+                    if (Number.isFinite(cur) && Number.isFinite(total) && total > 0 && cur >= total) return 'done';
+                    dispatchMouseUpClick(h5Next);
+                    return 'progress';
+                }
                 const nextBtn = [...doc.querySelectorAll('.ux-pdf-reader .next, .j-next-page, [class*="nextPage"]')].find(isElementVisible);
                 if (nextBtn && !nextBtn.disabled) { nextBtn.click(); return 'progress'; }
-                if (doc.querySelector('.ux-pdf-reader, .u-learn-moduletitle, .m-richText') && ticks >= 3) return 'done';
+                if (doc.querySelector('.mooc-docs-reader, .ux-h5pdfreader, .ux-pdf-reader, .u-learn-moduletitle, .m-richText') && ticks >= 3) return 'done';
                 return '';
             },
         });
+    }
+
+    function normalizeJudgeOptions(questions) {
+        for (const q of questions) {
+            if (q.type === 'judge' && (!q.options || q.options.length === 0)) {
+                q.options = ['正确', '错误'];
+            }
+        }
+        return questions;
     }
 
     function createQuiz() {
@@ -5383,8 +6059,8 @@ function createMooc163Adapter({ document, window = document?.defaultView, settin
                 const oj = readOjQuestions(doc);
                 if (oj.length) return oj;
                 const legacy = readProfileQuestions(doc, legacyProfile);
-                if (legacy.length) return legacy;
-                return readProfileQuestions(doc, newExamProfile);
+                if (legacy.length) return normalizeJudgeOptions(legacy);
+                return normalizeJudgeOptions(readProfileQuestions(doc, newExamProfile));
             },
         };
         return createUniversalQuiz({
@@ -5408,7 +6084,7 @@ function createMooc163Adapter({ document, window = document?.defaultView, settin
     };
 }
 
-module.exports = { classifyMooc163, mooc163CourseKey, stripCodeFence, readOjQuestions, createMooc163Adapter };
+module.exports = { classifyMooc163, mooc163CourseKey, stripCodeFence, readOjQuestions, findMoocLearnNext, createMooc163Adapter };
 },
 
 "platform/ouchn.js": function (module, exports, require) {
@@ -5902,9 +6578,9 @@ function classifyUnipus(href) {
         const url = new URL(href);
         if (!/(^|\.)unipus\.cn$/i.test(url.hostname)) return '';
         const full = url.pathname + url.hash;
-        if (/ucontent\.unipus\.cn/i.test(url.hostname) && (/\/courseware\/|\/pc\/index\.html|\/unit|\/task/i.test(full) || url.hash.length > 2)) return 'study';
+        if (/(?:ucontent|uai|ucloud|ipub)\.unipus\.cn/i.test(url.hostname) && (/\/courseware\/|\/pc\/index\.html|\/unit|\/task|\/resource-detail\/|\/reader\/|\/study/i.test(full) || url.hash.length > 2)) return 'study';
         if (/\/exam|\/test|\/quiz/i.test(full)) return 'quiz';
-        if (/\/courseware\/|\/learn/i.test(full)) return 'study';
+        if (/\/courseware\/|\/learn|\/resource-detail\/|\/reader\//i.test(full)) return 'study';
         return 'entry';
     } catch (_) { return ''; }
 }
@@ -5912,7 +6588,7 @@ function classifyUnipus(href) {
 function unipusCourseKey(href) {
     try {
         const url = new URL(href);
-        const m = (url.pathname + url.hash).match(/(?:course|book|tutorial)[/=_-]([a-z0-9_-]+)/i);
+        const m = (url.pathname + url.hash).match(/(?:course|book|tutorial|resource-detail)[/=_-]([a-z0-9_-]+)/i);
         return m ? `unipus:${m[1]}` : 'unipus:' + url.hostname + url.pathname;
     } catch (_) { return ''; }
 }
@@ -5993,14 +6669,33 @@ function extractReactFiberProps(element) {
 
 function extractUnipusContext(document) {
     const parts = [];
-    // 提取选词填空词库
+    // 提取题目要求与指导语
+    const direction = [...document.querySelectorAll('.direction, .question-direction, .task-requirement, [class*="direction-text"]')]
+        .map(el => visibleText(el)).filter(Boolean).join(' ');
+    if (direction) parts.push('题目要求：' + direction.slice(0, 300));
+    // 提取选词填空词库与生词提示
     const wordBank = [...document.querySelectorAll('.question-material-banked-cloze .word-item, .banked-cloze-words li, .word-bank span')]
         .map(el => visibleText(el)).filter(Boolean);
     if (wordBank.length) parts.push('备选词库：' + wordBank.join(' / '));
-    // 提取已加载的听力文本或字幕轨道内容
-    const scriptText = [...document.querySelectorAll('.audio-script, .listening-script, .transcript-content')]
-        .map(el => visibleText(el)).filter(Boolean).join(' ');
-    if (scriptText) parts.push('听力原文：' + scriptText.slice(0, 600));
+    const glossary = [...document.querySelectorAll('.glossary-item, [class*="vocab-hint"]')]
+        .map(el => visibleText(el)).filter(Boolean);
+    if (glossary.length) parts.push('生词提示：' + glossary.join(' / '));
+    // 提取已加载的听力文本或视频字幕轨道（含 TextTrack cues）
+    const scriptChunks = [...document.querySelectorAll('.audio-script, .listening-script, .transcript-content, .vtt-cue, [class*="subtitle-text"], [class*="caption-text"]')]
+        .map(el => visibleText(el)).filter(Boolean);
+    for (const media of document.querySelectorAll('video, audio')) {
+        try {
+            const tracks = [...(media.textTracks || [])];
+            for (const track of tracks) {
+                const cues = [...(track.cues || track.activeCues || [])];
+                for (const cue of cues) {
+                    if (cue?.text) scriptChunks.push(String(cue.text).replace(/<[^>]+>/g, '').trim());
+                }
+            }
+        } catch (_) {}
+    }
+    const scriptText = [...new Set(scriptChunks)].join(' ');
+    if (scriptText) parts.push('视听说字幕/原文：' + scriptText.slice(0, 900));
     return parts.join('\n');
 }
 
@@ -6347,7 +7042,14 @@ function createUnipusAdapter({ document, window = document?.defaultView, setting
                 return '';
             },
             onDocTask: ({ document: doc, ticks }) => {
-                if (doc.querySelector('.component-htmlview, .vocabulary-list, .review-checklist') && ticks >= 4) return 'done';
+                // 探索版精读/词汇卡片/说明页自动推进
+                const nextCard = [...doc.querySelectorAll('.vocab-next, .card-next, [class*="next-card"], button')]
+                    .filter(isElementVisible)
+                    .find(el => !el.disabled && /^(?:下一步|继续学习|下一页|跳过录音|跳过)$/.test((el.textContent || '').replace(/\s+/g, '')));
+                if (nextCard) { nextCard.click(); return 'progress'; }
+                // 纯口语录音任务自动跳过，避免挂机卡住
+                if (doc.querySelector('.oral-record, [class*="speaking-record"], .record-btn-wrap') && !doc.querySelector('video') && ticks >= 2) return 'done';
+                if (doc.querySelector('.component-htmlview, .vocabulary-list, .review-checklist, .reader-content, [class*="intro-page"], [class*="vocab-card"]') && ticks >= 4) return 'done';
                 return '';
             },
         });
@@ -6386,6 +7088,7 @@ module.exports = {
     dragElementToElement,
     parseReviseMistakeAnswer,
     extractReactFiberProps,
+    extractUnipusContext,
     installUnipusOralBridge,
     readUnipusQuestions,
     createUnipusAdapter,
@@ -7720,8 +8423,8 @@ function classifyYuketang(href) {
         const url = new URL(href);
         if (!/(^|\.)yuketang\.cn$/i.test(url.hostname)) return '';
         const full = url.pathname + url.hash;
-        if (/\/ai-workspace\/.*(?:self-test|exercise|practice)|\/homework\/|\/exam\/|\/exercise|studentExercise|quiz/i.test(full)) return 'quiz';
-        if (/\/v2\/web\/|\/pro\/lms\/|\/video\/|\/lms\/learn/i.test(full)) return 'study';
+        if (/\/ai-workspace\/.*(?:self-test|exercise|practice)|\/homework\/|\/exam\/|\/paper\/|\/exercise|studentExercise|quiz/i.test(full)) return 'quiz';
+        if (/\/v2\/web\/|\/pro\/lms\/|\/video\/|\/lms\/learn|\/ppt\/|\/lesson\//i.test(full)) return 'study';
         return 'entry';
     } catch (_) { return ''; }
 }
@@ -7765,7 +8468,41 @@ function createYuketangAdapter({ document, window = document?.defaultView, setti
         preDecode: doc => decoder.decodeDocument(doc),
     };
 
-    const activeProfile = () => (document?.querySelector?.('section.problem-common__main,.problem-common__main') ? aiWorkspaceProfile : classicProfile);
+    const pptQuizProfile = {
+        id: 'ykt-ppt',
+        name: '雨课堂 PPT 课件习题',
+        roots: ['.ppt-problem', '.slide-problem', '.lesson-problem', '.problem-box', '.subject-item'],
+        title: ['.problem-body', '.problem-title', '.slide-problem-title', '.subject-title'],
+        type: ['.item-type', '.problem-type', '.tag'],
+        options: ['.problem-options li', '.slide-options li', 'label.el-radio', 'label.el-checkbox', '.option-item'],
+        optionText: ['.option-text', '.radioText', '.checkboxText', '.el-radio__label', '.el-checkbox__label'],
+        blanks: ['input.blank-item-dynamic', 'textarea', 'input[type="text"]'],
+        captcha: '#homework-automation-risk-challenge',
+        isEncrypted: root => decoder.hasUnresolvedEncrypted(root),
+        preDecode: doc => decoder.decodeDocument(doc),
+    };
+
+    const changjiangExamProfile = {
+        id: 'ykt-exam',
+        name: '雨课堂长江考试系统',
+        roots: ['.exam-question', '.paper-question', '.question-item', '.subject-item'],
+        title: ['.question-title', '.problem-body', '.subject-title', '.stem'],
+        type: ['.question-type', '.item-type', '.el-tag'],
+        options: ['label.el-radio', 'label.el-checkbox', '.ant-radio-wrapper', '.ant-checkbox-wrapper', '.option-item', 'ul li label'],
+        optionText: ['.el-radio__label', '.el-checkbox__label', '.radioText', '.checkboxText', '.option-text'],
+        blanks: ['input.blank-item-dynamic', 'textarea', 'input[type="text"]'],
+        captcha: '#homework-automation-risk-challenge',
+        isEncrypted: root => decoder.hasUnresolvedEncrypted(root),
+        preDecode: doc => decoder.decodeDocument(doc),
+    };
+
+    const activeProfile = () => {
+        if (document?.querySelector?.('section.problem-common__main,.problem-common__main')) return aiWorkspaceProfile;
+        if (document?.querySelector?.('.ppt-problem,.slide-problem,.lesson-problem')) return pptQuizProfile;
+        if (document?.querySelector?.('.container-problem')) return classicProfile;
+        if (document?.querySelector?.('.exam-question,.paper-question,.question-item')) return changjiangExamProfile;
+        return classicProfile;
+    };
 
     function createStudy() {
         return createUniversalWatch({
@@ -7780,11 +8517,26 @@ function createYuketangAdapter({ document, window = document?.defaultView, setti
             maxRate: 2,
             allowedRates: [0.5, 1, 1.25, 1.5, 2],
             playSelectors: ['.xt_video_bit_play_btn', '.vjs-big-play-button', '.prism-big-play-btn', '[class*="play-btn"]'],
-            nextSelectors: ['.btn-next:not([disabled])', '.el-icon-arrow-right', '[class*="next-btn"]:not([disabled])', '[class*="next"]:not([disabled])'],
+            nextSelectors: [
+                '.btn-next:not([disabled]):not(.is-disabled)',
+                '.el-icon-arrow-right:not(.is-disabled):not([disabled])',
+                '[class*="next-btn"]:not([disabled]):not(.is-disabled)',
+                '[class*="next"]:not([disabled]):not(.is-disabled)',
+            ],
+            findNext: ({ document: doc }) => {
+                // 跳过已禁用的翻节箭头（父按钮 disabled / aria-disabled / is-disabled）
+                const arrows = [...doc.querySelectorAll('.btn-next, .el-icon-arrow-right, [class*="arrow-right"], [class*="next-btn"]')]
+                    .filter(isElementVisible)
+                    .filter(el => {
+                        const host = el.closest('button, a') || el;
+                        return !host.disabled && host.getAttribute('aria-disabled') !== 'true' && !/(?:^|\s)(?:disabled|is-disabled)(?:\s|$)/i.test(host.className || '');
+                    });
+                return arrows[0] || null;
+            },
             captchaSelectors: ['#homework-automation-risk-challenge', '.yidun_popup', '.geetest_panel'],
             onDocTask: ({ document: doc, ticks }) => {
                 // 课件/图文阅读自动翻页或等待停留完成
-                const nextSlide = [...doc.querySelectorAll('.ppt-next,.next-page,[class*="slide-next"]')].find(isElementVisible);
+                const nextSlide = [...doc.querySelectorAll('.ppt-next:not(.is-disabled),.next-page:not(.is-disabled),[class*="slide-next"]:not(.is-disabled)')].find(isElementVisible);
                 if (nextSlide && !nextSlide.disabled) { nextSlide.click(); return 'progress'; }
                 if (doc.querySelector('.kejian,.slide-wrap,.ppt-container,.article-content') && ticks >= 4) return 'done';
                 return '';
@@ -7843,8 +8595,8 @@ function classifyZhihuishu(href) {
     if (host !== 'zhihuishu.com' && !host.endsWith('.zhihuishu.com')) return null;
     // 明确区分智慧树作业与正式考试路由
     if (/\/atHomeworkExam\/stu\/homeworkQ\/exerciseList|\/homework\/|\/point\//i.test(path)) return 'work';
-    if (/\/(?:ReviewExam|studentReviewTestOrExam|stuExamWeb\.html|examloop|exam)(?:[/?#]|$)|\/atHomeworkExam\/stu\/examQ\/examexercise/i.test(path)
-        || ['smartcourseexam.zhihuishu.com', 'studentexamcomh5.zhihuishu.com'].includes(host)) return 'exam';
+    if (/\/(?:ReviewExam|ReviewTestOrExam|studentReviewTestOrExam|stuExamWeb\.html|examloop|exam)(?:[/?#]|$)|\/atHomeworkExam\/stu\/examQ\/examexercise/i.test(path)
+        || ['smartcourseexam.zhihuishu.com', 'studentexamcomh5.zhihuishu.com', 'studentexambaseh5.zhihuishu.com'].includes(host)) return 'exam';
     if (host === 'onlineweb.zhihuishu.com' && /\/onlinestuh5(?:[/?#]|$)/.test(path)) return 'entry';
     if ([
         'studyvideoh5.zhihuishu.com',
@@ -7852,8 +8604,10 @@ function classifyZhihuishu(href) {
         'fusioncourseh5.zhihuishu.com',
         'ai-smart-course-student-pro.zhihuishu.com',
         'smartcoursestudent.zhihuishu.com',
+        'courseresource.zhihuishu.com',
+        'lc.zhihuishu.com',
     ].includes(host)) return 'study';
-    if (/\/(?:learnPage|singleCourse|aidedteaching\/sourceLearning|tools-hike\/studentStudyResource|study\/mastery)(?:[/?#]|$)/i.test(path)) return 'study';
+    if (/\/(?:learnPage|singleCourse|courseVideo|vod_room|aidedteaching\/sourceLearning|tools-hike\/studentStudyResource|study\/mastery)(?:[/?#]|$)/i.test(path)) return 'study';
     if (['studywisdomh5.zhihuishu.com', 'wisdom-mooc.zhihuishu.com'].includes(host) && /\/study\/(?:index|mastery)(?:[/?#]|$)/i.test(path)) return 'study';
     return null;
 }
@@ -7863,6 +8617,7 @@ const profiles = [
     { name: '共享课', list: 'li.video', current: '.current_play', done: '.time_icofinish', title: '.catalogue_title' },
     { name: '新共享课', list: '.child-main', current: '.current', done: '.finish-icon', parentDone: true, filter: item => Boolean(item.parentElement?.querySelector('.child-time')) },
     { name: '校内课', list: '.file-item', current: '.active', done: '.icon-finish', title: '.file-name' },
+    { name: '资源课', list: '.tree .chapter-tree-level2, .chapter-tree-level2', current: '.current-chapter,.active', done: '.finish-icon,.icon-finish', title: '.chapter-title,.title' },
     { name: '智慧课', list: '.chapter-content .chapter-item', current: '.current', done: '.finish-icon', children: '.chapter-content-second' },
     { name: '融合课', list: '.course-chapter-item,.fusion-lesson-item,.catalog-item', current: '.active,.current,.is-active', done: '.finish-icon,.finished-icon,.icon-finish', title: '.lesson-name,.title,.name' },
     { name: 'AI智慧课', list: '[class*="card-container"]', current: '.active', done: '.finished-icon', title: '.common-text,.video-title', activate: '.common-text,.video-title,.basic-info-video-card-container', filter: item => Boolean(item.querySelector('.icon-box.video,.icon-box.audio,[class*="icon-box"][class*="video"],[class*="icon-box"][class*="audio"]')) },
@@ -8086,9 +8841,12 @@ function createZhihuishuStudy({ document, window = document.defaultView, setting
         if (!media) return;
         const requested = Number(settings.get('beisu', 1));
         requestedRate = requested;
-        const rate = Number.isFinite(requested) && requested > 0 ? Math.min(requested, 16) : 1;
+        const host = String(window?.location?.hostname || '').toLowerCase();
+        const maxAllowed = (host === 'courseresource.zhihuishu.com' || host === 'lc.zhihuishu.com') ? 1.8 : 16;
+        const rate = Number.isFinite(requested) && requested > 0 ? Math.min(requested, maxAllowed) : 1;
         if (!setMediaPlaybackRate(media, rate)) notice('rate', '平台未接受所选倍速，已保留播放器设置。');
-        if (rate > 1.5) notice('rate-cap', '当前智慧树播放倍速高于 1.5 倍，请注意平台风控风险。');
+        if (maxAllowed === 1.8 && requested > 1.8) notice('rate-cap', '资源课/直播回放页最高限制 1.8 倍速，已自动调整为 1.8 倍速。');
+        else if (rate > 1.5) notice('rate-cap', '当前智慧树播放倍速高于 1.5 倍，请注意平台风控风险。');
     };
     const play = () => {
         if (!running || userPaused || blocked || !media || media.ended || playing) return;
@@ -9268,8 +10026,19 @@ function questionFingerprint(questions) {
         title: question.title,
         type: question.type,
         options: question.options,
+        optionIds: (question.choices || []).map(choice => choice?.input?.id || choice?.input?.value || choice?.element?.id || choice?.element?.dataset?.id || '').filter(Boolean),
         blanks: question.fields?.length || 0,
+        subs: question.subQuestions?.length || 0,
     })));
+}
+
+function isQuestionItemReady(question) {
+    if (!question) return false;
+    if (question.type === 'fill') return Boolean(question.fields?.length);
+    if (['single', 'multiple', 'judge'].includes(question.type)) return Boolean(question.choices?.length);
+    if (question.type === 'matching') return Boolean(question.matchingBoxes?.length);
+    if (['cloze', 'reading'].includes(question.type)) return Boolean(question.subQuestions?.length);
+    return true;
 }
 
 function nextQuestionButton(document) {
@@ -9303,7 +10072,7 @@ function waitForChangedQuestions(workflow, document, previous, { signal, timeout
         function check() {
             if (signal?.aborted) return abort();
             const questions = workflow.read(document);
-            const ready = questions.length && questions.every(question => question.type === 'fill' ? question.fields?.length : question.choices?.length);
+            const ready = questions.length && questions.every(isQuestionItemReady);
             const fingerprint = questionFingerprint(questions);
             if (!ready || fingerprint === previous) {
                 candidate = ''; clearTimeout(settleTimer); return;
@@ -10970,9 +11739,9 @@ function createAccountView({ document, bank, settings, prefix, onConnect, onSave
         catch (failure) { error.textContent = failure?.message || 'Token 保存失败'; }
         finally { save.disabled = false; }
     }, { id: `${prefix}-save`, className: 'yx-button' });
-    const connect = button(document, dashboard ? '连接题库' : '获取 Token', () => onConnect?.(), { id: `${prefix}-connect`, className: 'yx-refresh yx-account-link' });
+    const connect = button(document, dashboard ? '连接题库' : '获取 Token', () => onConnect?.(), { id: `${prefix}-connect`, className: 'yx-refresh yx-account-link', title: '一键授权并自动同步题库 Token' });
     const tokenGuide = dashboard ? null : element(document, 'div', { className: 'yx-token-guide' }, [
-        element(document, 'p', { text: '在题库网站的「脚本接入」中复制完整 Token，粘贴后点击保存。' }), connect,
+        element(document, 'p', { text: '点击「获取 Token」在题库网站一键授权自动同步，也可从「脚本接入」复制粘贴完整 Token。' }), connect,
     ]);
     const ai = element(document, 'input', { id: dashboard ? 'yixue-option-doAI' : `${prefix}-ai`, type: 'checkbox' });
     ai.addEventListener('change', () => settings.set('doAI', ai.checked));
@@ -11532,6 +12301,7 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
         keepAwake.checked = settings.get('keepAwake', true) === true;
         alertSound.checked = settings.get('alertSound', true) === true;
         unlockClipboard.checked = settings.get('unlockClipboard', true) === true;
+        discussTaskWait.checked = settings.get('discussTaskWait', false) === true;
         account.render();
         screenAwake.update({ enabled: keepAwake.checked });
     }
@@ -11564,6 +12334,8 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
     alertSound.addEventListener('change', () => settings.set('alertSound', alertSound.checked));
     const unlockClipboard = element(document, 'input', { id: 'yixue-option-unlockClipboard', type: 'checkbox', checked: settings.get('unlockClipboard', true) === true });
     unlockClipboard.addEventListener('change', () => settings.set('unlockClipboard', unlockClipboard.checked));
+    const discussTaskWait = element(document, 'input', { id: 'yixue-option-discussTaskWait', type: 'checkbox', checked: settings.get('discussTaskWait', false) === true });
+    discussTaskWait.addEventListener('change', () => settings.set('discussTaskWait', discussTaskWait.checked));
     const awakeOption = element(document, 'div', { className: 'yixue-awake-option yixue-option-pair' }, [
         element(document, 'label', { className: 'yixue-answer-option', htmlFor: keepAwake.id }, [keepAwake, element(document, 'span', {}, [
             element(document, 'strong', { text: '亮屏与后台保活' }),
@@ -11582,6 +12354,10 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
         element(document, 'label', { className: 'yixue-answer-option', htmlFor: alertSound.id }, [alertSound, element(document, 'span', {}, [
             element(document, 'strong', { text: '验证弹窗声音与桌面提醒' }),
             element(document, 'span', { className: 'yixue-awake-status', text: '检测到人脸或验证码时主动提示' }),
+        ])]),
+        element(document, 'label', { className: 'yixue-answer-option', htmlFor: discussTaskWait.id }, [discussTaskWait, element(document, 'span', {}, [
+            element(document, 'strong', { text: '讨论任务停留等待' }),
+            element(document, 'span', { className: 'yixue-awake-status', text: '开启后遇到讨论/话题任务等待手动回复；关闭则跳过继续' }),
         ])]),
     ]);
     let running = false, runController = null, runTimer = null, nightNotice = null;
@@ -11933,10 +12709,21 @@ module.exports = [
     ".yx-choice { display:flex; align-items:center; justify-content:space-between; gap:14px; padding:12px 14px; border:1px solid #e9ecf3; border-radius:15px; background:#f8fafe; }",
     ".yx-choice .yx-button { flex:0 0 auto; min-width:145px; }",
     ".yx-choice small { color:#7c8797; font-size:11px; line-height:1.7; }",
-    ".yx-course-sheet .yx-form-input { display:block; width:100%; margin:18px 0 12px; }",
+    ".yx-course-sheet .yx-form-input { display:block; width:100%; margin:12px 0; }",
+    ".yx-oauth-box { padding:14px 16px; border:1px solid #d7e6ff; border-radius:15px; background:#f5f9ff; }",
+    ".yx-oauth-head { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }",
+    ".yx-oauth-copy { margin:0 0 10px; font-size:12px; color:#4f627d; line-height:1.65; }",
+    ".yx-oauth-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }",
+    ".yx-oauth-status { margin-top:12px; padding-top:10px; border-top:1px dashed #cddff9; font-size:12px; color:#334e6f; display:grid; gap:8px; }",
+    ".yx-oauth-status[hidden], .yx-oauth-code-row[hidden], .yx-button[hidden] { display:none; }",
+    ".yx-oauth-code-row { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }",
+    ".yx-oauth-code { display:inline-flex; align-items:center; padding:4px 10px; border-radius:8px; background:#fff; border:1px solid #bdd7ff; color:#0b57d0; font:700 15px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace; letter-spacing:1.2px; }",
+    ".yx-oauth-link { color:#006fe8; font-size:12px; font-weight:600; text-decoration:underline; }",
+    ".yx-oauth-divider { display:flex; align-items:center; gap:10px; margin:16px 0 4px; color:#8b95a5; font-size:11px; }",
+    ".yx-oauth-divider::before, .yx-oauth-divider::after { content:\"\"; flex:1; height:1px; background:#e8ecf2; }",
     ".yx-error { color:#b73e47; font-size:12px; min-height:20px; margin:0 0 10px; }",
     ".yx-course-sheet button:focus-visible, .yx-course-sheet a:focus-visible { outline:3px solid #83b7ff; outline-offset:3px; }",
-    "@media(max-width:640px) { .yx-modal-layer { padding:14px; } .yx-course-sheet { padding:21px; border-radius:23px; max-height:calc(100dvh - 28px); } .yx-course-sheet h2 { font-size:18px; } .yx-course-mark { width:36px; height:36px; font-size:21px; border-radius:11px; } .yx-course-heading { gap:10px; margin-bottom:19px; } .yx-account-grid { grid-template-columns:1fr; gap:11px; } .yx-account-field { padding:13px; } .yx-action-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .yx-entry-footer { align-items:flex-start; gap:12px; } .yx-choice { padding:12px; } .yx-choice .yx-button { min-width:130px; font-size:12px; } }",
+    "@media(max-width:640px) { .yx-modal-layer { padding:14px; } .yx-course-sheet { padding:21px; border-radius:23px; max-height:calc(100dvh - 28px); } .yx-course-sheet h2 { font-size:18px; } .yx-course-mark { width:36px; height:36px; font-size:21px; border-radius:11px; } .yx-course-heading { gap:10px; margin-bottom:19px; } .yx-account-grid { grid-template-columns:1fr; gap:11px; } .yx-account-field { padding:13px; } .yx-action-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .yx-entry-footer { align-items:flex-start; gap:12px; } .yx-choice { padding:12px; } .yx-choice .yx-button { min-width:130px; font-size:12px; } .yx-oauth-actions .yx-button { width:100%; } }",
     ".yx-membership { padding: 11px 12px; margin-bottom: 9px; border: 1px solid #e5eaf2; border-radius: 10px; background: #f8fafc; }",
     ".yx-member-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }",
     ".yx-member-badge { display: inline-flex; align-items: center; padding: 3px 9px; border: 1px solid #dfe5ee; border-radius: 6px; color: #617084; background: #fff; font-size: 12px; font-weight: 700; letter-spacing: .2px; }",
@@ -12097,7 +12884,7 @@ const createEntry = require('./entry');
 const createDashboard = require('./dashboard');
 const { createQuestionPanel } = require('./question-panel');
 
-function createUi({ document, window, bank, access, settings, updates, answerCache, logoUrl = require('./logo'), onTokenSaved }) {
+function createUi({ document, window, bank, access, settings, updates, answerCache, logoUrl = require('./logo'), onTokenSaved, openTab }) {
     const host = element(document, 'div', { id: 'yixue-ui-root' });
     // 使用 Open Shadow DOM 彻底隔离脚本 UI 样式与宿主页面 CSS 冲突
     const shadow = typeof host.attachShadow === 'function' ? host.attachShadow({ mode: 'open' }) : host;
@@ -12114,13 +12901,22 @@ function createUi({ document, window, bank, access, settings, updates, answerCac
     let miniDock = null;
     let miniDockAction = null;
 
-    const connect = () => window.open(bank.website?.() || 'https://tk.sanzwk.com', '_blank', 'noopener,noreferrer');
-    async function saved(value, forAccess = false) {
-        const token = forAccess ? access.saveToken(value) : bank.setToken(String(value).trim()) || bank.getToken();
+    const openExternalTab = url => {
+        if (typeof openTab === 'function') return openTab(url);
+        return window.open(url, '_blank', 'noopener,noreferrer');
+    };
+    async function finalizeToken(token) {
         await onTokenSaved?.(token);
         if (bank.getToken()) await Promise.all([bank.refreshBalance({ force: true }), bank.refreshCapabilities?.({ force: true })]);
         return token;
     }
+    async function saved(value, forAccess = false) {
+        const token = forAccess ? access.saveToken(value) : bank.setToken(String(value).trim()) || bank.getToken();
+        return finalizeToken(token);
+    }
+    const connect = () => (typeof bank.authorizeWithOAuth === 'function'
+        ? requestApiToken({ autoStartOAuth: true })
+        : openExternalTab(bank.website?.() || 'https://tk.sanzwk.com'));
     const context = { document, window, root, host, bank, access, settings, updates, answerCache, logoUrl, modal, connect, saveToken: value => saved(value, true) };
 
     function ensureMiniDock(label, onClick) {
@@ -12152,23 +12948,143 @@ function createUi({ document, window, bank, access, settings, updates, answerCac
         return surface;
     }
 
-    function requestApiToken() {
+    function requestApiToken({ autoStartOAuth = false } = {}) {
         if (disposed) return Promise.resolve('');
         if (tokenFlight) return tokenFlight;
         tokenFlight = new Promise(resolve => {
-            const dialog = modal.open({ id: 'yixue-token-dialog', title: '手动填写 Token', subtitle: '完整复制题库「脚本接入」中的 Token，无需添加前缀', compact: true, onClose: value => { tokenFlight = null; resolve(typeof value === 'string' ? value : ''); } });
-            const input = element(document, 'input', { id: 'yixue-api-token', className: 'yx-form-input', type: 'password', autocomplete: 'off', spellcheck: false, value: bank.getToken(), 'aria-label': '搜题 API Token', placeholder: '粘贴完整 Token' });
+            let oauthController = null;
+            let unsubExternal = null;
+            const initialToken = bank.getToken();
+            const dialog = modal.open({
+                id: 'yixue-token-dialog',
+                title: '连接题库',
+                subtitle: '支持一键授权自动同步，也可直接手动粘贴完整 Token',
+                compact: true,
+                onClose: value => {
+                    oauthController?.abort();
+                    oauthController = null;
+                    unsubExternal?.();
+                    unsubExternal = null;
+                    tokenFlight = null;
+                    resolve(typeof value === 'string' ? value : '');
+                },
+            });
+
+            const oauthStatus = element(document, 'div', { className: 'yx-oauth-status', hidden: true, role: 'status', 'aria-live': 'polite' });
+            const oauthText = element(document, 'div', { text: '' });
+            const oauthCode = element(document, 'span', { className: 'yx-oauth-code', text: '' });
+            const oauthLink = element(document, 'a', { className: 'yx-oauth-link', href: bank.website?.() || 'https://tk.sanzwk.com', target: '_blank', rel: 'noopener noreferrer', text: '重新打开授权页' });
+            const oauthCodeRow = element(document, 'div', { className: 'yx-oauth-code-row', hidden: true }, [
+                element(document, 'span', { text: '授权码：' }),
+                oauthCode,
+                oauthLink,
+            ]);
+            oauthStatus.append(oauthText, oauthCodeRow);
+
             const error = element(document, 'p', { className: 'yx-error', role: 'status' });
+            const cancelOAuthBtn = button(document, '取消等待', () => {
+                oauthController?.abort();
+                oauthController = null;
+                oauthBtn.disabled = false;
+                oauthBtn.textContent = '一键授权获取 Token';
+                cancelOAuthBtn.hidden = true;
+                oauthText.textContent = '已取消本次等待，可重新点击一键授权或直接手动粘贴 Token。';
+            }, { className: 'yx-button yx-quiet', hidden: true });
+
+            const startOAuth = async () => {
+                if (typeof bank.authorizeWithOAuth !== 'function') {
+                    openExternalTab(bank.website?.() || 'https://tk.sanzwk.com');
+                    return;
+                }
+                if (oauthController) return;
+                error.textContent = '';
+                oauthController = new AbortController();
+                const currentController = oauthController;
+                oauthBtn.disabled = true;
+                oauthBtn.textContent = '正在申请授权…';
+                oauthStatus.hidden = false;
+                oauthCodeRow.hidden = true;
+                cancelOAuthBtn.hidden = false;
+                oauthText.textContent = '正在向题库请求一次性授权码…';
+                try {
+                    const token = await bank.authorizeWithOAuth({
+                        openTab: openExternalTab,
+                        document,
+                        signal: currentController.signal,
+                        onOpened: ({ code, authorizeUrl, expiresIn }) => {
+                            if (dialog.closed || currentController.signal.aborted) return;
+                            oauthBtn.textContent = '等待授权确认中…';
+                            oauthCode.textContent = code;
+                            oauthLink.href = authorizeUrl;
+                            oauthCodeRow.hidden = false;
+                            oauthText.textContent = `已打开授权页，请完成注册/登录并点击「确认授权」（约 ${Math.ceil(expiresIn / 60)} 分钟内有效），完成后将自动同步…`;
+                        },
+                        onStatus: info => {
+                            if (dialog.closed || currentController.signal.aborted) return;
+                            if (info?.status === 'pending' && Number.isFinite(info.remainingSeconds)) {
+                                oauthText.textContent = `正在等待你在授权页点击「确认授权」…（剩余约 ${info.remainingSeconds} 秒）`;
+                            } else if (info?.status === 'approved') {
+                                oauthText.textContent = '授权成功，正在同步账户额度…';
+                            }
+                        },
+                    });
+                    await finalizeToken(token);
+                    if (oauthController === currentController) oauthController = null;
+                    if (!dialog.closed) dialog.close(token);
+                } catch (failure) {
+                    if (oauthController === currentController) oauthController = null;
+                    if (dialog.closed || currentController.signal.aborted || failure?.name === 'AbortError') return;
+                    oauthBtn.disabled = false;
+                    oauthBtn.textContent = '重新一键授权';
+                    cancelOAuthBtn.hidden = true;
+                    error.textContent = failure?.message || '一键授权失败，请重试或手动粘贴 Token。';
+                }
+            };
+
+            const oauthBtn = button(document, '一键授权获取 Token', () => void startOAuth(), { id: 'yixue-oauth-start', className: 'yx-button yx-primary' });
+            const oauthBox = element(document, 'div', { className: 'yx-oauth-box' }, [
+                element(document, 'p', { className: 'yx-oauth-copy', text: '点击下方按钮将打开题库授权页，完成注册或登录并确认授权后自动回传 Token，无需手动复制粘贴。' }),
+                element(document, 'div', { className: 'yx-oauth-actions' }, [oauthBtn, cancelOAuthBtn]),
+                oauthStatus,
+            ]);
+
+            const divider = element(document, 'div', { className: 'yx-oauth-divider', text: '或手动粘贴完整 Token' });
+            const input = element(document, 'input', { id: 'yixue-api-token', className: 'yx-form-input', type: 'password', autocomplete: 'off', spellcheck: false, value: initialToken, 'aria-label': '搜题 API Token', placeholder: '粘贴完整 Token' });
             const save = button(document, '保存 Token', async () => {
                 error.textContent = '';
                 save.disabled = true;
-                try { const token = await saved(input.value); if (!dialog.closed) dialog.close(token); }
+                try {
+                    oauthController?.abort();
+                    oauthController = null;
+                    const token = await saved(input.value);
+                    if (!dialog.closed) dialog.close(token);
+                }
                 catch (failure) { error.textContent = failure?.message || 'Token 保存失败'; }
                 finally { save.disabled = false; }
-            }, { className: 'yx-button yx-primary' });
-            dialog.sheet.append(input, error, element(document, 'div', { className: 'yx-input-row' }, [save, button(document, '取消', () => dialog.close(), { className: 'yx-button yx-quiet' })]));
+            }, { className: 'yx-button' });
+
+            if (typeof bank.onBalanceChange === 'function') {
+                unsubExternal = bank.onBalanceChange(() => {
+                    const latest = bank.getToken();
+                    if (!dialog.closed && !oauthController && latest && latest !== initialToken) {
+                        dialog.close(latest);
+                    }
+                });
+            }
+
+            dialog.sheet.append(
+                oauthBox,
+                divider,
+                input,
+                error,
+                element(document, 'div', { className: 'yx-input-row' }, [save, button(document, '取消', () => dialog.close(), { className: 'yx-button yx-quiet' })]),
+            );
             input.addEventListener('keydown', event => { if (event.key === 'Enter' && !save.disabled) save.click(); });
-            window.queueMicrotask(() => { if (!dialog.closed) input.focus(); });
+            window.queueMicrotask(() => {
+                if (dialog.closed) return;
+                if (autoStartOAuth) void startOAuth();
+                else input.focus();
+            });
         });
         return tokenFlight;
     }
@@ -12178,15 +13094,39 @@ function createUi({ document, window, bank, access, settings, updates, answerCac
         if (access.hasAccess()) return Promise.resolve(access.getDisplayToken());
         if (accessFlight) return accessFlight;
         accessFlight = new Promise(resolve => {
-            const dialog = modal.open({ id: 'yixue-access-dialog', title: '首次使用易学助手', subtitle: '选择本地模式，或连接题库账户开始使用', compact: true, onClose: value => { accessFlight = null; resolve(typeof value === 'string' ? value : ''); } });
+            let unsubExternal = null;
+            const dialog = modal.open({
+                id: 'yixue-access-dialog',
+                title: '首次使用易学助手',
+                subtitle: '选择本地模式，或一键授权连接题库账户开始使用',
+                compact: true,
+                onClose: value => {
+                    unsubExternal?.();
+                    unsubExternal = null;
+                    accessFlight = null;
+                    resolve(typeof value === 'string' ? value : '');
+                },
+            });
+            if (typeof bank.onBalanceChange === 'function') {
+                unsubExternal = bank.onBalanceChange(() => {
+                    const latest = bank.getToken();
+                    if (!dialog.closed && latest) dialog.close(latest);
+                });
+            }
             const choices = element(document, 'div', { className: 'yx-choice-grid' });
             const choice = (label, description, action) => element(document, 'div', { className: 'yx-choice' }, [button(document, label, action, { className: 'yx-button' }), element(document, 'small', { text: description })]);
             choices.append(
+                choice('连接题库', '一键注册/登录授权并自动同步 Token（推荐）', async () => {
+                    const token = await requestApiToken({ autoStartOAuth: true });
+                    if (token && !dialog.closed) dialog.close(token);
+                }),
+                choice('手动填写 Token', '已有题库 API Token 时直接粘贴', async () => {
+                    const token = await requestApiToken();
+                    if (token && !dialog.closed) dialog.close(token);
+                }),
                 choice('随机生成 Token', '保存在本机，先使用视频和文档功能', () => { const token = access.createLocalToken(); dialog.close(token); }),
-                choice('手动填写 Token', '已有题库 API Token 时填写', async () => { const token = await requestApiToken(); if (token && !dialog.closed) dialog.close(token); }),
-                choice('连接题库', '前往题库网站获取账户 Token', connect),
             );
-            dialog.sheet.append(element(document, 'p', { className: 'yx-body-copy', text: '本地模式无需连接题库；需要参考答案时可随时保存题库 Token。' }), choices);
+            dialog.sheet.append(element(document, 'p', { className: 'yx-body-copy', text: '本地模式无需连接题库；需要参考答案时可随时一键授权或粘贴题库 Token。' }), choices);
         });
         return accessFlight;
     }

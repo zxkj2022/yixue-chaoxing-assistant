@@ -62,6 +62,7 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
         keepAwake.checked = settings.get('keepAwake', true) === true;
         alertSound.checked = settings.get('alertSound', true) === true;
         unlockClipboard.checked = settings.get('unlockClipboard', true) === true;
+        discussTaskWait.checked = settings.get('discussTaskWait', false) === true;
         account.render();
         screenAwake.update({ enabled: keepAwake.checked });
     }
@@ -94,6 +95,8 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
     alertSound.addEventListener('change', () => settings.set('alertSound', alertSound.checked));
     const unlockClipboard = element(document, 'input', { id: 'yixue-option-unlockClipboard', type: 'checkbox', checked: settings.get('unlockClipboard', true) === true });
     unlockClipboard.addEventListener('change', () => settings.set('unlockClipboard', unlockClipboard.checked));
+    const discussTaskWait = element(document, 'input', { id: 'yixue-option-discussTaskWait', type: 'checkbox', checked: settings.get('discussTaskWait', false) === true });
+    discussTaskWait.addEventListener('change', () => settings.set('discussTaskWait', discussTaskWait.checked));
     const awakeOption = element(document, 'div', { className: 'yixue-awake-option yixue-option-pair' }, [
         element(document, 'label', { className: 'yixue-answer-option', htmlFor: keepAwake.id }, [keepAwake, element(document, 'span', {}, [
             element(document, 'strong', { text: '亮屏与后台保活' }),
@@ -112,6 +115,10 @@ function createDashboard(context, { courseName = '课程任务', onRun, onConnec
         element(document, 'label', { className: 'yixue-answer-option', htmlFor: alertSound.id }, [alertSound, element(document, 'span', {}, [
             element(document, 'strong', { text: '验证弹窗声音与桌面提醒' }),
             element(document, 'span', { className: 'yixue-awake-status', text: '检测到人脸或验证码时主动提示' }),
+        ])]),
+        element(document, 'label', { className: 'yixue-answer-option', htmlFor: discussTaskWait.id }, [discussTaskWait, element(document, 'span', {}, [
+            element(document, 'strong', { text: '讨论任务停留等待' }),
+            element(document, 'span', { className: 'yixue-awake-status', text: '开启后遇到讨论/话题任务等待手动回复；关闭则跳过继续' }),
         ])]),
     ]);
     let running = false, runController = null, runTimer = null, nightNotice = null;

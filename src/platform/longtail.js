@@ -55,13 +55,29 @@ const LONGTAIL_SPECS = [
         watch: {
             maxRate: 2,
             allowedRates: [0.5, 1, 1.25, 1.5, 2],
-            playSelectors: ['.vjs-big-play-button', '.vjs-play-control.vjs-paused', '[class*="big-play"]'],
+            playSelectors: ['.vjs-big-play-button', '.vjs-play-control.vjs-paused', '[class*="big-play"]', '.play-btn'],
             nextSelectors: [],
+            handleQuizPopup: true,
             onDocTask: ({ document, ticks }) => {
-                const finishBtn = [...document.querySelectorAll('button, a')].filter(isElementVisible)
-                    .find(el => /^(?:完成学习|下一步|继续学习)$/.test((el.textContent || '').trim()));
-                if (finishBtn) { finishBtn.click(); return 'progress'; }
-                return ticks >= 6 && document.querySelector('.course-content, .page-container') ? 'done' : '';
+                // 互动微课分支：优先触发未点过的热点/卡片/知识弹层、开始/继续/下一步/提交/完成/返回列表按钮
+                const pageWhBtn = [...document.querySelectorAll('.page-WH button, .page-WH [class*="btn"], [class*="page-wh"] button, [class*="submit-btn"], .btn-submit')]
+                    .filter(isElementVisible)
+                    .find(el => !el.disabled && /提交|确认|确定|完成|继续/.test((el.textContent || '').trim()));
+                if (pageWhBtn) { pageWhBtn.click(); return 'progress'; }
+                const actionBtn = [...document.querySelectorAll('button, a, [role="button"], .btn, .start-btn, .next-btn, .continue-btn, .finish-btn')]
+                    .filter(isElementVisible)
+                    .find(el => !el.disabled && /^(?:开始|开始学习|进入学习|下一步|下一页|继续|继续学习|继续播放|完成学习|学完了|返回列表|返回课程|知道了|我知道了|确定|确认|提交)$/.test((el.textContent || '').replace(/\s+/g, '')));
+                if (actionBtn) { actionBtn.click(); return 'progress'; }
+                // 互动微课中的热点/标签卡片（如蚊子/擦伤/中暑/昏厥/扭伤/国土篇/海因里希法则等交互项）
+                const hotspot = [...document.querySelectorAll('[class*="hotspot"]:not(.done):not(.visited), [class*="point-item"]:not(.active):not(.visited), [class*="card-item"]:not(.visited), .interactive-item:not(.visited)')]
+                    .filter(isElementVisible)
+                    .find(el => el.dataset.yixueClicked !== '1');
+                if (hotspot) {
+                    hotspot.dataset.yixueClicked = '1';
+                    hotspot.click();
+                    return 'progress';
+                }
+                return ticks >= 6 && document.querySelector('.course-content, .page-container, .page-WH, .micro-course') ? 'done' : '';
             },
         },
         quiz: DEFAULT_QUIZ_PROFILE,
@@ -317,6 +333,356 @@ const LONGTAIL_SPECS = [
             optionText: ['.el-radio__label', '.el-checkbox__label'],
             blanks: ['textarea', 'input[type="text"]'],
         },
+    },
+    {
+        id: 'zjooc',
+        name: '浙江在线开放课程',
+        hostRe: /(^|\.)zjooc\.cn$/i,
+        quizRe: /\/exam|\/homework|\/quiz|\/test|\/paper|\/assignment/i,
+        studyRe: /\/course|\/study|\/learn|\/ucenter/i,
+        watch: {
+            maxRate: 2,
+            allowedRates: [0.5, 1, 1.25, 1.5, 2],
+            playSelectors: ['.vjs-big-play-button', '.prism-big-play-btn', '[class*="play"]'],
+            nextSelectors: ['.next-btn:not([disabled])'],
+            findNext: ({ document }) => nextInCatalog(
+                document,
+                '.el-menu-item, .catalog-item, .chapter-item',
+                '.is-active, .active, .current',
+                el => /已完成|100%/.test(el.textContent || '') || el.classList.contains('done') || Boolean(el.querySelector('.icon-finish, .el-icon-check'))
+            ),
+        },
+        quiz: {
+            roots: ['.common-question .questiono-item', '.questiono-item', '.question-item'],
+            title: ['.questiono-header .processing_img', '.questiono-header h6', '.questiono-header', '.question-title'],
+            type: [],
+            typeFrom: root => {
+                if (root?.querySelector?.('.el-checkbox')) return 'multiple';
+                if (root?.querySelector?.('.el-radio')) {
+                    const texts = [...root.querySelectorAll('.el-radio__label, label.el-radio')].map(el => (el.textContent || '').trim());
+                    if (texts.length === 2 && texts.every(t => /^(?:[A-B][.、\s]*)?(?:正确|错误|对|错|是|否)$/i.test(t))) return 'judge';
+                    return 'single';
+                }
+                if (root?.querySelector?.('textarea, input[type="text"]')) return 'fill';
+                return '';
+            },
+            options: ['label.el-radio', 'label.el-checkbox', '.option-item', 'label'],
+            optionText: ['.el-radio__label', '.el-checkbox__label', '.processing_img'],
+            blanks: ['textarea', 'input[type="text"]'],
+        },
+    },
+    {
+        id: 'chinahrt',
+        name: '呼伦贝尔专技继续教育',
+        hostRe: /(^|\.)chinahrt\.cn$/i,
+        quizRe: /\/exam|\/test|\/paper|\/quiz|exam\.asp/i,
+        studyRe: /onlineVideo\.asp|\/course|\/study|\/video|\/play/i,
+        watch: {
+            maxRate: 4,
+            allowedRates: [1, 1.5, 2, 3, 4],
+            playSelectors: ['.ck-bar-btn-play', '.vjs-big-play-button', '[class*="play"]'],
+            nextSelectors: [],
+            handleQuizPopup: true,
+            findNext: ({ document }) => nextInCatalog(
+                document,
+                '#cc a[vid], .chapter-list a[vid], .catalog-list li',
+                '.active, .current, .on',
+                el => /已完成|100%|已学完/.test(el.textContent || '') || el.classList.contains('done')
+            ),
+        },
+        quiz: DEFAULT_QUIZ_PROFILE,
+    },
+    {
+        id: 'scgb',
+        name: '四川干部网络学院',
+        hostRe: /^web\.scgb\.gov\.cn$/i,
+        quizRe: /\/h5\/evaluation|\/exam|\/test|\/quiz|\/evaluation/i,
+        studyRe: /\/course|\/study|\/play|\/learn/i,
+        watch: {
+            // 按实际播放时长计学时，必须锁定 1 倍速
+            maxRate: 1,
+            allowedRates: [1],
+            playSelectors: ['.vjs-big-play-button', '.vjs-play-control.vjs-paused', '[class*="play"]'],
+            nextSelectors: ['.next-btn:not([disabled])'],
+            handleQuizPopup: true,
+            findNext: ({ document }) => nextInCatalog(
+                document,
+                '.course-list li, .catalog-item, .chapter-item',
+                '.active, .current, .is-active',
+                el => /已完成|100%|已学完/.test(el.textContent || '') || el.classList.contains('done')
+            ),
+        },
+        quiz: {
+            roots: ['.question-item', '.exam-item', '.subject-item', '.van-radio-group', '.van-checkbox-group'],
+            title: ['.question-title', '.subject-title', '.title', 'h4, h3'],
+            type: ['.question-type', '.tag'],
+            options: ['.van-radio', '.van-checkbox', 'label.el-radio', 'label.el-checkbox', '.option-item', 'label'],
+            optionText: ['.van-radio__label', '.van-checkbox__label', '.el-radio__label', '.el-checkbox__label', '.option-text'],
+            blanks: ['textarea', 'input[type="text"]'],
+        },
+    },
+    {
+        id: 'hubeizj',
+        name: '湖北专技继续教育',
+        hostRe: /(^|\.)chinamde\.(?:cn|net\.cn)$/i,
+        quizRe: /\/me\/exams|\/exam|\/test|\/paper/i,
+        studyRe: /\/play|\/me\/courses|\/course|\/study/i,
+        watch: {
+            maxRate: 2,
+            allowedRates: [1, 1.25, 1.5, 2],
+            playSelectors: ['.xgplayer-play', '.xgplayer-start', '.vjs-big-play-button', '[class*="play"]'],
+            nextSelectors: [],
+            findNext: ({ document }) => {
+                // 先自动展开折叠章节
+                for (const header of document.querySelectorAll('.ant-collapse-header[aria-expanded="false"], .el-collapse-item__header:not(.is-active)')) {
+                    if (isElementVisible(header) && header.dataset.yixueExpanded !== '1') {
+                        header.dataset.yixueExpanded = '1';
+                        try { header.click(); } catch (_) {}
+                    }
+                }
+                return nextInCatalog(
+                    document,
+                    '.Play_child_item[data-id], .Play_child_item, .catalog-item',
+                    '.active, .current, [class*="active"]',
+                    el => /已完成|100%|已学完/.test(el.textContent || '') || el.classList.contains('done')
+                );
+            },
+        },
+        quiz: DEFAULT_QUIZ_PROFILE,
+    },
+    {
+        id: 'smjyxy',
+        name: '福建开大三明学院继教',
+        hostRe: /(^|\.)smjyxy\.cn$/i,
+        quizRe: /\/exam|\/homework|\/test|\/quiz|\/paper/i,
+        studyRe: /\/course|\/study|\/learn|\/play|\/video/i,
+        watch: {
+            // 未完成任务点平台禁止倍速时默认按 1 倍速稳妥推进
+            maxRate: 1,
+            allowedRates: [1],
+            playSelectors: ['.vjs-big-play-button', '.prism-big-play-btn', '[class*="play"]'],
+            nextSelectors: ['.next-btn:not([disabled])'],
+            findNext: ({ document }) => nextInCatalog(
+                document,
+                '.catalog-item, .chapter-item, .course-tree li',
+                '.active, .current, .is-active',
+                el => /已完成|100%|已学完/.test(el.textContent || '') || el.classList.contains('done')
+            ),
+        },
+        quiz: DEFAULT_QUIZ_PROFILE,
+    },
+    {
+        id: 'hdu',
+        name: '杭电继续教育',
+        hostRe: /^(?:cjyw\.hdu\.edu\.cn|lmshzdz\.sccchina\.net)$/i,
+        quizRe: /\/oxer|\/exam|\/homework|\/test|\/paper/i,
+        studyRe: /\/course|\/study|\/learn|\/video|\/activity|\/venus/i,
+        watch: {
+            maxRate: 1,
+            allowedRates: [1],
+            playSelectors: ['.vjs-play-control', '.vjs-big-play-button', '[class*="play"]'],
+            nextSelectors: ['.next-btn:not([disabled])'],
+            findNext: ({ window, document }) => {
+                if (typeof window?.autoplay === 'function') return () => window.autoplay();
+                return nextInCatalog(
+                    document,
+                    '.catalog-item, .chapter-item, .activity-item',
+                    '.active, .current',
+                    el => /已完成|100%|已学完/.test(el.textContent || '') || el.classList.contains('done')
+                );
+            },
+        },
+        quiz: {
+            roots: ['.question-item', '.exam-question', '.subject-item', '.ots-question', '.item-box'],
+            title: ['.question-title', '.subject-title', '.stem', '.title', 'h4, h3'],
+            type: ['.question-type', '.subject-type', '.tag'],
+            options: ['label.el-radio', 'label.el-checkbox', '.option-item', 'ul li label', 'label'],
+            optionText: ['.el-radio__label', '.el-checkbox__label', '.option-text'],
+            blanks: ['textarea', 'input[type="text"]', '[contenteditable="true"]'],
+        },
+    },
+    {
+        id: 'ludong',
+        name: '鲁东大学继续教育',
+        hostRe: /(^|\.)ludong\.tv$/i,
+        quizRe: /\/exam|\/homework|\/test|\/paper|\/oxer/i,
+        studyRe: /videolearning|\/course|\/study|\/learn|\/video/i,
+        watch: {
+            maxRate: 2,
+            allowedRates: [1, 1.25, 1.5, 2],
+            playSelectors: ['.vjs-big-play-button', '.prism-big-play-btn', '[class*="play"]'],
+            nextSelectors: ['.next-btn:not([disabled])'],
+            findNext: ({ window, document }) => {
+                if (typeof window?.showRes === 'function' && Array.isArray(window?.courseInfo?.resList)) {
+                    const list = window.courseInfo.resList;
+                    const idx = list.findIndex(item => item.active || item.current);
+                    const next = list[idx + 1];
+                    if (next?.id) return () => window.showRes(next.id);
+                }
+                return nextInCatalog(
+                    document,
+                    '.catalog-item, .chapter-item, .res-item, .video-list li',
+                    '.active, .current, .on',
+                    el => /已完成|100%|已学完/.test(el.textContent || '') || el.classList.contains('done')
+                );
+            },
+        },
+        quiz: DEFAULT_QUIZ_PROFILE,
+    },
+    {
+        id: 'sccchina',
+        name: '弘成学起Plus继续教育',
+        hostRe: /(?:(^|\.)(?:sccchina\.net|chinaedu\.net|zhichenghz\.com)|^cjmanagerjxjy\.sdfmu\.edu\.cn)$/i,
+        quizRe: /\/oxer|\/exam|\/homework|\/test|\/paper|\/quiz/i,
+        studyRe: /\/preview\/index|\/course|\/study|\/learn|\/video|\/rspcourse|\/play/i,
+        watch: {
+            maxRate: 2,
+            allowedRates: [1, 1.25, 1.5, 2],
+            playSelectors: ['.vjs-big-play-button', '.prism-big-play-btn', '.vjs-play-control', '[class*="play"]'],
+            nextSelectors: ['.next-btn:not([disabled])'],
+            findNext: ({ window, document }) => {
+                if (typeof window?.showRes === 'function' && Array.isArray(window?.courseInfo?.resList)) {
+                    const list = window.courseInfo.resList;
+                    const idx = list.findIndex(item => item.active || item.current);
+                    const next = list[idx + 1];
+                    if (next?.id) return () => window.showRes(next.id);
+                }
+                return nextInCatalog(
+                    document,
+                    '.catalog-item, .chapter-item, .res-item, .section-item, .el-tree-node',
+                    '.active, .current, .is-current',
+                    el => /已完成|100%|已学完/.test(el.textContent || '') || el.classList.contains('done')
+                );
+            },
+        },
+        quiz: {
+            roots: ['.question-item', '.exam-question', '.subject-item', '.ots-question', '.question-box', '.topic-item'],
+            title: ['.question-title', '.subject-title', '.stem', '.q-title', '.title', 'h4, h3'],
+            type: ['.question-type', '.subject-type', '.q-type', '.el-tag', '.tag'],
+            options: ['label.el-radio', 'label.el-checkbox', '.ant-radio-wrapper', '.ant-checkbox-wrapper', '.option-item', 'ul li label', 'label'],
+            optionText: ['.el-radio__label', '.el-checkbox__label', '.option-text', '.opt-content'],
+            blanks: ['textarea', 'input[type="text"]', '[contenteditable="true"]'],
+        },
+    },
+    {
+        id: 'xiaoxiang',
+        name: '小象学习平台',
+        hostRe: /(^|\.)xiaoxiangedu\.com$/i,
+        quizRe: /\/exam\/answer|\/exam|\/quiz|\/test|\/paper/i,
+        studyRe: /\/course\/|\/study|\/learn|\/video/i,
+        watch: {
+            // 平台限制 1 倍速按实际播放计进度
+            maxRate: 1,
+            allowedRates: [1],
+            playSelectors: ['.art-state', '.art-icon-play', '.vjs-big-play-button', '[class*="play"]'],
+            nextSelectors: ['.next-btn:not([disabled])'],
+            findNext: ({ document }) => nextInCatalog(
+                document,
+                '.n-tree-node, .chapter-item, .catalog-item',
+                '.n-tree-node--selected, .active, .current',
+                el => /已完成|100%|已学完/.test(el.textContent || '') || el.classList.contains('done')
+            ),
+        },
+        quiz: {
+            roots: ['.question-item', '.exam-question', '.subject-item', '.n-card'],
+            title: ['.question-title', '.subject-title', '.stem', '.title'],
+            type: ['.question-type', '.n-tag', '.tag'],
+            options: ['.n-radio', '.n-checkbox', 'label.el-radio', 'label.el-checkbox', '.option-item', 'label'],
+            optionText: ['.n-radio__label', '.n-checkbox__label', '.el-radio__label', '.el-checkbox__label', '.option-text'],
+            blanks: ['textarea', 'input[type="text"]'],
+        },
+    },
+    {
+        id: 'learnin',
+        name: '上海大学继续教育',
+        hostRe: /(^|\.)(?:learnin\.com\.cn|icce\.shu\.edu\.cn)$/i,
+        quizRe: /\/exam|\/homework|\/quiz|\/test|\/paper/i,
+        studyRe: /\/learn\/|\/course\/|\/study/i,
+        watch: {
+            maxRate: 2,
+            allowedRates: [1, 1.25, 1.5, 2],
+            playSelectors: ['.pv-cover span', '.pv-playpause', '.vjs-big-play-button', '[class*="play"]'],
+            nextSelectors: ['.next-btn:not([disabled])'],
+            onDocTask: ({ document, ticks }) => (ticks >= 4 && document.querySelector('.article-content, .rich-text, .doc-viewer, .pdf-viewer') ? 'done' : ''),
+            findNext: ({ document }) => nextInCatalog(
+                document,
+                '.outline-item, .catalog-item, .chapter-item, .el-menu-item',
+                '.active, .current, .is-active',
+                el => /已完成|100%|已学完/.test(el.textContent || '') || el.classList.contains('done')
+            ),
+        },
+        quiz: DEFAULT_QUIZ_PROFILE,
+    },
+    {
+        id: 'smartir',
+        name: '智慧航安',
+        hostRe: /(^|\.)smartirsecurity\.com$/i,
+        quizRe: /\/exam|\/practice|\/exercise|\/test|\/quiz|\/paper/i,
+        studyRe: /\/study|\/learn|\/course|\/knowledge|\/plan/i,
+        watch: {
+            maxRate: 2,
+            allowedRates: [1, 1.25, 1.5, 2],
+            playSelectors: ['.vjs-big-play-button', '[class*="play"]'],
+            nextSelectors: [],
+            onDocTask: ({ document, ticks }) => {
+                // ASP.NET MVC 知识图文/识图逐页翻页，每页加载时平台自动上报记录
+                const nextBtn = [...document.querySelectorAll('a, button, input[type="button"], input[type="submit"]')]
+                    .filter(isElementVisible)
+                    .find(el => !el.disabled && /^(?:下一页|下一节|下一步|继续学习|完成学习|开始学习)$/.test((el.textContent || el.value || '').replace(/\s+/g, '')));
+                if (nextBtn) { nextBtn.click(); return 'progress'; }
+                return ticks >= 5 && document.querySelector('.knowledge-content, .study-content, .img-viewer, .course-detail') ? 'done' : '';
+            },
+        },
+        quiz: {
+            roots: ['.question-box', '.question-item', '.exam-question', '.subject-item', 'form.exam-form'],
+            title: ['.question-title', '.subject-title', '.stem', '.title', 'h4, h3'],
+            type: ['.question-type', '.subject-type', '.badge', '.tag'],
+            options: ['label.radio', 'label.checkbox', '.option-item', 'ul li label', 'label'],
+            optionText: ['.option-text', 'span'],
+            blanks: ['textarea', 'input[type="text"]'],
+        },
+    },
+    {
+        id: 'yxb',
+        name: '亿学宝云服务平台',
+        hostRe: /(^|\.)yxbyun\.com$/i,
+        quizRe: /\/exam|\/homework|\/test|\/quiz|\/paper|\/unified/i,
+        studyRe: /\/course|\/study|\/learn|\/video|\/chapter/i,
+        watch: {
+            maxRate: 2,
+            allowedRates: [1, 1.25, 1.5, 2],
+            playSelectors: ['.vjs-big-play-button', '.prism-big-play-btn', '[class*="play"]'],
+            nextSelectors: ['.next-btn:not([disabled])'],
+            findNext: ({ document }) => nextInCatalog(
+                document,
+                '.chapter-menu-item, .el-menu-item, .catalog-item, .chapter-item',
+                '.is-active, .active, .current',
+                el => /已完成|100%|已学完/.test(el.textContent || '') || el.classList.contains('done')
+            ),
+        },
+        quiz: DEFAULT_QUIZ_PROFILE,
+    },
+    {
+        id: 'rsyp',
+        name: '人社优培',
+        hostRe: /^rsyp\.12333k\.cn$/i,
+        quizRe: /\/train-exam|\/exam|\/test|\/paper/i,
+        studyRe: /\/train-detail-course|\/studyVideo|\/course|\/study/i,
+        watch: {
+            // 平台支持前台自动播放最高 1.5 倍速
+            maxRate: 1.5,
+            allowedRates: [1, 1.25, 1.5],
+            playSelectors: ['.prism-big-play-btn', '.prism-play-btn', '.vjs-big-play-button', '[class*="play"]'],
+            nextSelectors: [],
+            handleQuizPopup: true,
+            findNext: ({ document }) => nextInCatalog(
+                document,
+                '.catalog-item',
+                '.active, .current, .is-active',
+                el => /已完成|100%|已学完/.test(el.textContent || '') || el.classList.contains('done')
+            ),
+        },
+        quiz: DEFAULT_QUIZ_PROFILE,
     },
 ];
 

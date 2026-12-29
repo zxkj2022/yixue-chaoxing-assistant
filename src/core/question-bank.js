@@ -9,6 +9,17 @@ const SEARCH_CONFLICT_RETRY_MS = 1500;
 const SEARCH_RATE_LIMIT_BASE_MS = 2000;
 const SEARCH_MAX_RETRIES = 2;
 const DELIVERED_CACHE_LIMIT = 200;
+const OAUTH_CLIENT_ID = 'app_ys_dcb264a867e45f67';
+const OAUTH_ALLOWED_HOSTS = new Set(['tk.sanzwk.com', 'api.sanzwk.com']);
+const isSafeAuthorizeUrl = raw => {
+    try {
+        const url = new URL(String(raw || ''));
+        if (url.protocol !== 'https:' || url.username || url.password) return '';
+        return OAUTH_ALLOWED_HOSTS.has(url.hostname.toLowerCase()) ? url.href : '';
+    } catch (_) {
+        return '';
+    }
+};
 const BANK_TYPE_ALIASES = Object.freeze({
     '0': 'single', single: 'single', choice: 'single', 单选题: 'single', 单选: 'single',
     '1': 'multiple', multiple: 'multiple', multi: 'multiple', 多选题: 'multiple', 多选: 'multiple', 不定项: 'multiple', 不定项选择: 'multiple', 不定项选择题: 'multiple',
@@ -390,7 +401,7 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
             delete latest[identity];
             setValue(pendingKey, latest);
         };
-        const messages = { 401: '搜题 Token 无效或已撤销，请重新设置。', 402: '题库额度不足，请到题库网站充值后刷新额度再试。', 403: '账户停用或当前查询未获授权，请到题库网站查看。', 429: '题库查询过于频繁，请稍后重试。' };
+        const messages = { 401: '搜题 Token 无效或已撤销，请点击“连接题库”重新授权或设置。', 402: '题库额度不足，请到题库网站充值后刷新额度再试。', 403: '账户停用或当前查询未获授权，请到题库网站查看。', 429: '题库查询过于频繁，请稍后重试。' };
         if (messages[response.status]) {
             if (response.status !== 429) forget();
             blocked = fail(messages[response.status], true);
@@ -439,8 +450,125 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
         rememberDelivered(idempotencyKey, result);
         return result;
     };
+    const startOAuthDeviceFlow = async ({ signal, clientId = OAUTH_CLIENT_ID } = {}) => {
+        const bodyPayload = clientId ? { client_id: String(clientId).trim() } : {};
+        const response = await jsonRequest('/api/v1/oauth/device-code', { method: 'POST', body: bodyPayload, timeout: 15000, signal });
+        if (response.aborted || signal?.aborted) throw abortError('已取消授权');
+        if (response.status === 429) throw new Error('授权请求过于频繁，请稍后再试或直接手动粘贴 Token。');
+        if (response.status !== 200 || !response.body) {
+            const detail = typeof response.body?.detail === 'string' ? response.body.detail : '';
+            throw new Error(detail || requestErrorLabel(response, '申请授权码失败，请稍后重试。'));
+        }
+        const deviceCode = typeof response.body.device_code === 'string' ? response.body.device_code.trim() : '';
+        const code = typeof response.body.code === 'string' ? response.body.code.trim() : '';
+        const authorizeUrl = isSafeAuthorizeUrl(response.body.authorize_url);
+        if (!deviceCode || !code || !authorizeUrl) {
+            throw new Error('题库返回的授权地址或授权码无效，请稍后重试。');
+        }
+        const expiresIn = Math.max(30, Math.min(1800, Number(response.body.expires_in) || 300));
+        const interval = Math.max(2, Math.min(30, Number(response.body.interval) || 2));
+        return { deviceCode, code, authorizeUrl, expiresIn, interval };
+    };
+    const pollOAuthDeviceToken = async (deviceCode, { signal } = {}) => {
+        const response = await jsonRequest('/api/v1/oauth/token?device_code=' + encodeURIComponent(String(deviceCode || '')), { method: 'GET', timeout: 15000, signal });
+        if (response.aborted || signal?.aborted) throw abortError('已取消授权');
+        if (response.status === 429) return { status: 'rate_limited' };
+        if (response.status === 200 && response.body) {
+            const status = response.body.status;
+            if (status === 'approved') {
+                const token = typeof response.body.token === 'string' ? response.body.token.trim() : '';
+                if (!isValidToken(token)) throw new Error('题库返回的授权 Token 格式无效，请重新授权。');
+                return { status: 'approved', token };
+            }
+            if (status === 'expired') return { status: 'expired' };
+            if (status === 'pending') return { status: 'pending' };
+        }
+        if (response.status === 0 || response.status >= 500) {
+            return { status: 'retryable_error', message: requestErrorLabel(response) };
+        }
+        const detail = typeof response.body?.detail === 'string' ? response.body.detail : '';
+        throw new Error(detail || requestErrorLabel(response, '查询授权状态失败，请重试。'));
+    };
+    const waitPollWindow = (ms, { signal, wait, document: doc, lastPollAt } = {}) => {
+        if (!doc || typeof doc.addEventListener !== 'function') return wait(ms, signal);
+        return new Promise((resolve, reject) => {
+            let done = false;
+            const cleanup = () => {
+                if (done) return;
+                done = true;
+                clearTimeout(timer);
+                signal?.removeEventListener('abort', onAbort);
+                doc.removeEventListener('visibilitychange', onVisible);
+            };
+            const onAbort = () => { cleanup(); reject(signal?.reason || abortError('已取消授权')); };
+            const onVisible = () => {
+                if (doc.hidden) return;
+                if (now() - (lastPollAt || 0) >= 1500) { cleanup(); resolve(); }
+            };
+            if (signal?.aborted) { onAbort(); return; }
+            const timer = setTimeout(() => { cleanup(); resolve(); }, ms);
+            signal?.addEventListener('abort', onAbort, { once: true });
+            doc.addEventListener('visibilitychange', onVisible);
+        });
+    };
+    const authorizeWithOAuth = async ({ openTab, onOpened, onStatus, signal, wait = delay, document: doc, clientId = OAUTH_CLIENT_ID } = {}) => {
+        const flow = await startOAuthDeviceFlow({ signal, clientId });
+        try { openTab?.(flow.authorizeUrl); } catch (_) {}
+        onOpened?.({ code: flow.code, authorizeUrl: flow.authorizeUrl, expiresIn: flow.expiresIn, interval: flow.interval });
+        const deadline = now() + flow.expiresIn * 1000;
+        let pollMs = Math.max(2000, flow.interval * 1000);
+        let transientErrors = 0;
+        let lastPollAt = now();
+        while (now() < deadline) {
+            if (signal?.aborted) throw abortError('已取消授权');
+            const remainingMs = Math.min(pollMs, Math.max(100, deadline - now()));
+            await waitPollWindow(remainingMs, { signal, wait, document: doc, lastPollAt });
+            if (signal?.aborted) throw abortError('已取消授权');
+            lastPollAt = now();
+            const polled = await pollOAuthDeviceToken(flow.deviceCode, { signal });
+            if (polled.status === 'approved') {
+                setToken(polled.token);
+                onStatus?.({ status: 'approved' });
+                return polled.token;
+            }
+            if (polled.status === 'expired') {
+                onStatus?.({ status: 'expired' });
+                throw new Error('授权已过期或被取消，请重新发起授权。');
+            }
+            if (polled.status === 'rate_limited') {
+                pollMs = Math.min(10000, Math.round(pollMs * 1.5));
+                onStatus?.({ status: 'pending', remainingSeconds: Math.max(0, Math.ceil((deadline - now()) / 1000)) });
+                continue;
+            }
+            if (polled.status === 'retryable_error') {
+                transientErrors++;
+                if (transientErrors >= 5) throw new Error(polled.message || '网络连接异常，未能获取授权结果。');
+                continue;
+            }
+            transientErrors = 0;
+            onStatus?.({ status: 'pending', remainingSeconds: Math.max(0, Math.ceil((deadline - now()) / 1000)) });
+        }
+        onStatus?.({ status: 'expired' });
+        throw new Error('等待授权超时，请重新点击一键授权。');
+    };
+    const syncExternalToken = () => {
+        const nextIdentity = currentBalanceIdentity();
+        const changed = (balanceIdentity && balanceIdentity !== nextIdentity) || (capabilityIdentity && capabilityIdentity !== nextIdentity) || (!balanceIdentity && Boolean(getToken()));
+        if (!changed) return false;
+        blocked = null;
+        deliveredCache.clear();
+        usage = '尚未查询题目';
+        resetBalance();
+        if (getToken()) {
+            void refreshBalance().catch(() => {});
+            void refreshCapabilities().catch(() => {});
+        }
+        return true;
+    };
     return {
-        base, routeState, website: () => legacyBase, getToken, setToken, isValidToken, search, usageLabel: () => usage, resume: () => { blocked = null; },
+        base, routeState, website: () => legacyBase, oauthClientId: OAUTH_CLIENT_ID,
+        getToken, setToken, isValidToken, syncExternalToken, search, usageLabel: () => usage, resume: () => { blocked = null; },
+        startOAuthDeviceFlow, pollOAuthDeviceToken, authorizeWithOAuth,
         refreshBalance, balanceState, balanceLabel, refreshCapabilities, capabilitiesState, capabilitiesLabel,
         onBalanceChange: listener => { balanceListeners.add(listener); return () => balanceListeners.delete(listener); },
         health: async () => { const result = await jsonRequest('/api/health', { timeout: 10000 }); return result.status === 200 && result.body?.status === 'ok'; },

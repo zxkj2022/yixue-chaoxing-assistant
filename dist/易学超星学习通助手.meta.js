@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name          超星学习通｜知到智慧树 免费网课助手 - 易学 网课助手｜自动答题｜免费搜题｜全能刷课｜海量题库
 // @namespace     易学团队
-// @version       1.2.2
-// @description   超星学习通、知到智慧树免费网课助手（刷课脚本）：自动刷课、自动答题、视频倍速、多课队列连刷、人脸/验证码智能提醒、解除复制粘贴限制，题库 + AI 双引擎支持免费搜题与智能填答。同时支持雨课堂、中国大学MOOC、智慧职教、学堂在线、U校园、WE Learn、青书学堂、出头科技、国家开放大学、安全微伴、优学院（ulearning.cn）、酷学院（coolcollege.cn）、网梯（webtrn.cn）、蓝墨云班课、景德镇艺术职业学院（o-learn.cn）、绎通云、山东专技、西财在线、成都职业培训网络学院、华医网（91huayi.com）、举名教育（jumingedu.com）、河南继续医学教育（henanyixue.com）｜超星字体加密解析｜严格域名白名单零外部依赖
+// @version       1.2.3
+// @description   超星学习通、知到智慧树免费网课助手（刷课脚本）：自动刷课、自动答题、视频倍速、多课队列连刷、人脸/验证码智能提醒、解除复制粘贴限制，题库 + AI 双引擎支持 OAuth 一键授权自动同步 Token。全面支持雨课堂、中国大学MOOC、智慧职教、学堂在线、U校园、WE Learn、青书学堂、出头科技、国家开放大学、安全微伴、优学院、酷学院、网梯、蓝墨云班课、景德镇艺术职业学院、绎通云、山东专技、西财在线、成都职业培训网络学院、华医网、举名教育、河南继续医学教育、浙江在线开放课程（zjooc.cn）、呼伦贝尔专技（chinahrt.cn）、四川干部网络学院、湖北专技（chinamde.cn）、福建开大三明学院、弘成学起Plus 通用（sccchina.net/chinaedu.net/鲁东/山东第一医大/智城/杭电）、小象学习、上海大学继教、智慧航安、亿学宝、人社优培等 37+ 平台｜超星字体加密解析｜严格域名白名单零外部依赖
 // @author        三街网络
 // @copyright     2026 三街网络，保留所有权利
 // @antifeature   payment 脚本本身免费使用，题库查询及 AI 服务可能收费，具体以题库积分或会员套餐规则为准；可关闭答题功能。
@@ -43,6 +43,26 @@
 // @match         *://*.91huayi.com/*
 // @match         *://*.jumingedu.com/*
 // @match         *://*.henanyixue.com/*
+// @match         *://*.zjooc.cn/*
+// @match         *://hlbe.chinahrt.cn/*
+// @match         *://*.chinahrt.cn/*
+// @match         *://web.scgb.gov.cn/*
+// @match         *://*.chinamde.cn/*
+// @match         *://*.chinamde.net.cn/*
+// @match         *://*.smjyxy.cn/*
+// @match         *://*.sccchina.net/*
+// @match         *://*.chinaedu.net/*
+// @match         *://*.ludong.tv/*
+// @match         *://cjmanagerjxjy.sdfmu.edu.cn/*
+// @match         *://*.zhichenghz.com/*
+// @match         *://cjyw.hdu.edu.cn/*
+// @match         *://*.xiaoxiangedu.com/*
+// @match         *://*.learnin.com.cn/*
+// @match         *://*.icce.shu.edu.cn/*
+// @match         *://*.smartirsecurity.com/*
+// @match         *://yxb4student.yxbyun.com/*
+// @match         *://*.yxbyun.com/*
+// @match         *://rsyp.12333k.cn/*
 // @match         *://mooc.s.ecust.edu.cn/*
 // @match         *://mooc1.cqrspx.cn/*
 // @match         *://mooc1.cugbonline.cn/*
@@ -83,6 +103,7 @@
 // @match         *://webvpn.ahmu.edu.cn/*
 // @grant         unsafeWindow
 // @grant         GM_xmlhttpRequest
+// @grant         GM_openInTab
 // @grant         GM_info
 // @grant         GM_getValue
 // @grant         GM_setValue
@@ -116,6 +137,25 @@
 // @connect       91huayi.com
 // @connect       jumingedu.com
 // @connect       henanyixue.com
+// @connect       zjooc.cn
+// @connect       chinahrt.cn
+// @connect       web.scgb.gov.cn
+// @connect       api.scgb.gov.cn
+// @connect       chinamde.cn
+// @connect       chinamde.net.cn
+// @connect       smjyxy.cn
+// @connect       sccchina.net
+// @connect       chinaedu.net
+// @connect       ludong.tv
+// @connect       sdfmu.edu.cn
+// @connect       zhichenghz.com
+// @connect       hdu.edu.cn
+// @connect       xiaoxiangedu.com
+// @connect       learnin.com.cn
+// @connect       icce.shu.edu.cn
+// @connect       smartirsecurity.com
+// @connect       yxbyun.com
+// @connect       rsyp.12333k.cn
 // @connect       api.sanzwk.com
 // @connect       tk.sanzwk.com
 // @connect       yixue.zy1314520.eu.org

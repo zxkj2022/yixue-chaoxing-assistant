@@ -7,8 +7,19 @@ function questionFingerprint(questions) {
         title: question.title,
         type: question.type,
         options: question.options,
+        optionIds: (question.choices || []).map(choice => choice?.input?.id || choice?.input?.value || choice?.element?.id || choice?.element?.dataset?.id || '').filter(Boolean),
         blanks: question.fields?.length || 0,
+        subs: question.subQuestions?.length || 0,
     })));
+}
+
+function isQuestionItemReady(question) {
+    if (!question) return false;
+    if (question.type === 'fill') return Boolean(question.fields?.length);
+    if (['single', 'multiple', 'judge'].includes(question.type)) return Boolean(question.choices?.length);
+    if (question.type === 'matching') return Boolean(question.matchingBoxes?.length);
+    if (['cloze', 'reading'].includes(question.type)) return Boolean(question.subQuestions?.length);
+    return true;
 }
 
 function nextQuestionButton(document) {
@@ -42,7 +53,7 @@ function waitForChangedQuestions(workflow, document, previous, { signal, timeout
         function check() {
             if (signal?.aborted) return abort();
             const questions = workflow.read(document);
-            const ready = questions.length && questions.every(question => question.type === 'fill' ? question.fields?.length : question.choices?.length);
+            const ready = questions.length && questions.every(isQuestionItemReady);
             const fingerprint = questionFingerprint(questions);
             if (!ready || fingerprint === previous) {
                 candidate = ''; clearTimeout(settleTimer); return;

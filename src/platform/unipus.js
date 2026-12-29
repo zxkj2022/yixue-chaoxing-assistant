@@ -9,9 +9,9 @@ function classifyUnipus(href) {
         const url = new URL(href);
         if (!/(^|\.)unipus\.cn$/i.test(url.hostname)) return '';
         const full = url.pathname + url.hash;
-        if (/ucontent\.unipus\.cn/i.test(url.hostname) && (/\/courseware\/|\/pc\/index\.html|\/unit|\/task/i.test(full) || url.hash.length > 2)) return 'study';
+        if (/(?:ucontent|uai|ucloud|ipub)\.unipus\.cn/i.test(url.hostname) && (/\/courseware\/|\/pc\/index\.html|\/unit|\/task|\/resource-detail\/|\/reader\/|\/study/i.test(full) || url.hash.length > 2)) return 'study';
         if (/\/exam|\/test|\/quiz/i.test(full)) return 'quiz';
-        if (/\/courseware\/|\/learn/i.test(full)) return 'study';
+        if (/\/courseware\/|\/learn|\/resource-detail\/|\/reader\//i.test(full)) return 'study';
         return 'entry';
     } catch (_) { return ''; }
 }
@@ -19,7 +19,7 @@ function classifyUnipus(href) {
 function unipusCourseKey(href) {
     try {
         const url = new URL(href);
-        const m = (url.pathname + url.hash).match(/(?:course|book|tutorial)[/=_-]([a-z0-9_-]+)/i);
+        const m = (url.pathname + url.hash).match(/(?:course|book|tutorial|resource-detail)[/=_-]([a-z0-9_-]+)/i);
         return m ? `unipus:${m[1]}` : 'unipus:' + url.hostname + url.pathname;
     } catch (_) { return ''; }
 }
@@ -100,14 +100,33 @@ function extractReactFiberProps(element) {
 
 function extractUnipusContext(document) {
     const parts = [];
-    // 提取选词填空词库
+    // 提取题目要求与指导语
+    const direction = [...document.querySelectorAll('.direction, .question-direction, .task-requirement, [class*="direction-text"]')]
+        .map(el => visibleText(el)).filter(Boolean).join(' ');
+    if (direction) parts.push('题目要求：' + direction.slice(0, 300));
+    // 提取选词填空词库与生词提示
     const wordBank = [...document.querySelectorAll('.question-material-banked-cloze .word-item, .banked-cloze-words li, .word-bank span')]
         .map(el => visibleText(el)).filter(Boolean);
     if (wordBank.length) parts.push('备选词库：' + wordBank.join(' / '));
-    // 提取已加载的听力文本或字幕轨道内容
-    const scriptText = [...document.querySelectorAll('.audio-script, .listening-script, .transcript-content')]
-        .map(el => visibleText(el)).filter(Boolean).join(' ');
-    if (scriptText) parts.push('听力原文：' + scriptText.slice(0, 600));
+    const glossary = [...document.querySelectorAll('.glossary-item, [class*="vocab-hint"]')]
+        .map(el => visibleText(el)).filter(Boolean);
+    if (glossary.length) parts.push('生词提示：' + glossary.join(' / '));
+    // 提取已加载的听力文本或视频字幕轨道（含 TextTrack cues）
+    const scriptChunks = [...document.querySelectorAll('.audio-script, .listening-script, .transcript-content, .vtt-cue, [class*="subtitle-text"], [class*="caption-text"]')]
+        .map(el => visibleText(el)).filter(Boolean);
+    for (const media of document.querySelectorAll('video, audio')) {
+        try {
+            const tracks = [...(media.textTracks || [])];
+            for (const track of tracks) {
+                const cues = [...(track.cues || track.activeCues || [])];
+                for (const cue of cues) {
+                    if (cue?.text) scriptChunks.push(String(cue.text).replace(/<[^>]+>/g, '').trim());
+                }
+            }
+        } catch (_) {}
+    }
+    const scriptText = [...new Set(scriptChunks)].join(' ');
+    if (scriptText) parts.push('视听说字幕/原文：' + scriptText.slice(0, 900));
     return parts.join('\n');
 }
 
@@ -454,7 +473,14 @@ function createUnipusAdapter({ document, window = document?.defaultView, setting
                 return '';
             },
             onDocTask: ({ document: doc, ticks }) => {
-                if (doc.querySelector('.component-htmlview, .vocabulary-list, .review-checklist') && ticks >= 4) return 'done';
+                // 探索版精读/词汇卡片/说明页自动推进
+                const nextCard = [...doc.querySelectorAll('.vocab-next, .card-next, [class*="next-card"], button')]
+                    .filter(isElementVisible)
+                    .find(el => !el.disabled && /^(?:下一步|继续学习|下一页|跳过录音|跳过)$/.test((el.textContent || '').replace(/\s+/g, '')));
+                if (nextCard) { nextCard.click(); return 'progress'; }
+                // 纯口语录音任务自动跳过，避免挂机卡住
+                if (doc.querySelector('.oral-record, [class*="speaking-record"], .record-btn-wrap') && !doc.querySelector('video') && ticks >= 2) return 'done';
+                if (doc.querySelector('.component-htmlview, .vocabulary-list, .review-checklist, .reader-content, [class*="intro-page"], [class*="vocab-card"]') && ticks >= 4) return 'done';
                 return '';
             },
         });
@@ -493,6 +519,7 @@ module.exports = {
     dragElementToElement,
     parseReviseMistakeAnswer,
     extractReactFiberProps,
+    extractUnipusContext,
     installUnipusOralBridge,
     readUnipusQuestions,
     createUnipusAdapter,

@@ -10,7 +10,7 @@ function classifyMooc163(href) {
         if (!/(^|\.)icourse163\.org$/i.test(url.hostname)) return '';
         const full = url.pathname + url.hash + url.search;
         if (/ojhw|examObject|newExam|\/quiz\b|\/hw\b|type=(?:quiz|exam|hw|ojhw)/i.test(full)) return 'quiz';
-        if (/\/learn\/|type=detail/i.test(full)) return 'study';
+        if (/\/mooc\/learn\/|\/learn\/|type=detail/i.test(full)) return 'study';
         return 'entry';
     } catch (_) { return ''; }
 }
@@ -19,7 +19,7 @@ function mooc163CourseKey(href) {
     try {
         const url = new URL(href);
         const tid = url.searchParams.get('tid') || url.hash.match(/tid=(\d+)/i)?.[1] || '';
-        const slug = url.pathname.match(/\/learn\/([^/?#]+)/i)?.[1] || '';
+        const slug = url.pathname.match(/\/(?:mooc\/)?learn\/([^/?#]+)/i)?.[1] || '';
         return tid ? `mooc:${tid}` : slug ? `mooc:${slug}` : 'mooc:' + url.pathname;
     } catch (_) { return ''; }
 }
@@ -28,6 +28,38 @@ function stripCodeFence(raw) {
     const text = String(raw || '').trim();
     const match = text.match(/```[a-zA-Z0-9_+#-]*\r?\n([\s\S]*?)```/);
     return (match ? match[1] : text).trim();
+}
+
+function dispatchMouseUpClick(el) {
+    if (!el) return false;
+    const view = el.ownerDocument?.defaultView;
+    try {
+        if (typeof view?.MouseEvent === 'function') {
+            el.dispatchEvent(new view.MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
+            el.dispatchEvent(new view.MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0 }));
+        }
+        el.click?.();
+        return true;
+    } catch (_) {
+        try { el.click?.(); return true; } catch (__) { return false; }
+    }
+}
+
+function findMoocLearnNext(doc) {
+    // 新版 /mooc/learn 顺序：同小节内容标签 → 小节下拉下一项 → 章节下拉下一项
+    const tabs = [...doc.querySelectorAll('.learn-unit-tabs-scroll button, .learn-unit-tabs-scroll [role="tab"], [role="tablist"] [role="tab"]')]
+        .filter(el => isElementVisible(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true');
+    if (tabs.length > 1) {
+        const activeIdx = tabs.findIndex(el => el.getAttribute('aria-selected') === 'true' || /\b(?:active|current|selected)\b/i.test(el.className || ''));
+        if (activeIdx >= 0 && activeIdx + 1 < tabs.length) return () => tabs[activeIdx + 1].click();
+    }
+    const dropdownItems = [...doc.querySelectorAll('.j-unit-list li, .j-chapter-list li, [class*="unit-menu"] li, [class*="chapter-menu"] li')]
+        .filter(isElementVisible);
+    if (dropdownItems.length > 1) {
+        const activeIdx = dropdownItems.findIndex(el => /\b(?:active|current|selected)\b/i.test(el.className || ''));
+        if (activeIdx >= 0 && activeIdx + 1 < dropdownItems.length) return () => dropdownItems[activeIdx + 1].click();
+    }
+    return null;
 }
 
 function readOjQuestions(document) {
@@ -133,13 +165,44 @@ function createMooc163Adapter({ document, window = document?.defaultView, settin
             nextSelectors: ['.j-next', '[class*="next"]:not([disabled])'],
             captchaSelectors: ['.yidun_popup', '.geetest_panel'],
             onPopup: handleVideoPopup,
+            findNext: ({ document: doc }) => findMoocLearnNext(doc),
             onDocTask: ({ document: doc, ticks }) => {
+                // 新版 /mooc/learn 缩略图文档阅读器（mooc-docs-reader）逐页翻页
+                const thumbs = [...doc.querySelectorAll('.mooc-docs-reader .thumbnail-item, .mooc-docs-reader [class*="thumb-item"], .mooc-docs-reader [class*="thumbnail"]')].filter(isElementVisible);
+                if (thumbs.length > 1) {
+                    const activeIdx = thumbs.findIndex(el => /\b(?:active|current|selected)\b/i.test(el.className || '') || el.getAttribute('aria-current') === 'true');
+                    if (activeIdx >= 0 && activeIdx + 1 < thumbs.length) {
+                        thumbs[activeIdx + 1].click();
+                        return 'progress';
+                    }
+                    if (activeIdx === thumbs.length - 1 && ticks >= 2) return 'done';
+                }
+                // 老版 ux-h5pdfreader：翻页按钮监听 mouseup
+                const h5Next = doc.querySelector('a.ux-h5pdfreader_container_footer_pages_next');
+                if (h5Next && isElementVisible(h5Next) && !h5Next.classList.contains('disable')) {
+                    const curIn = doc.querySelector('input.ux-h5pdfreader_container_footer_pages_in');
+                    const totalText = doc.querySelector('[class*="ux-h5pdfreader_container_footer_pages_total"]')?.textContent || '';
+                    const cur = Number(curIn?.value);
+                    const total = Number((totalText.match(/\d+/) || [])[0]);
+                    if (Number.isFinite(cur) && Number.isFinite(total) && total > 0 && cur >= total) return 'done';
+                    dispatchMouseUpClick(h5Next);
+                    return 'progress';
+                }
                 const nextBtn = [...doc.querySelectorAll('.ux-pdf-reader .next, .j-next-page, [class*="nextPage"]')].find(isElementVisible);
                 if (nextBtn && !nextBtn.disabled) { nextBtn.click(); return 'progress'; }
-                if (doc.querySelector('.ux-pdf-reader, .u-learn-moduletitle, .m-richText') && ticks >= 3) return 'done';
+                if (doc.querySelector('.mooc-docs-reader, .ux-h5pdfreader, .ux-pdf-reader, .u-learn-moduletitle, .m-richText') && ticks >= 3) return 'done';
                 return '';
             },
         });
+    }
+
+    function normalizeJudgeOptions(questions) {
+        for (const q of questions) {
+            if (q.type === 'judge' && (!q.options || q.options.length === 0)) {
+                q.options = ['正确', '错误'];
+            }
+        }
+        return questions;
     }
 
     function createQuiz() {
@@ -150,8 +213,8 @@ function createMooc163Adapter({ document, window = document?.defaultView, settin
                 const oj = readOjQuestions(doc);
                 if (oj.length) return oj;
                 const legacy = readProfileQuestions(doc, legacyProfile);
-                if (legacy.length) return legacy;
-                return readProfileQuestions(doc, newExamProfile);
+                if (legacy.length) return normalizeJudgeOptions(legacy);
+                return normalizeJudgeOptions(readProfileQuestions(doc, newExamProfile));
             },
         };
         return createUniversalQuiz({
@@ -175,4 +238,4 @@ function createMooc163Adapter({ document, window = document?.defaultView, settin
     };
 }
 
-module.exports = { classifyMooc163, mooc163CourseKey, stripCodeFence, readOjQuestions, createMooc163Adapter };
+module.exports = { classifyMooc163, mooc163CourseKey, stripCodeFence, readOjQuestions, findMoocLearnNext, createMooc163Adapter };

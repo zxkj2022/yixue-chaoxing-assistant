@@ -26,9 +26,9 @@ function createAccountView({ document, bank, settings, prefix, onConnect, onSave
         catch (failure) { error.textContent = failure?.message || 'Token 保存失败'; }
         finally { save.disabled = false; }
     }, { id: `${prefix}-save`, className: 'yx-button' });
-    const connect = button(document, dashboard ? '连接题库' : '获取 Token', () => onConnect?.(), { id: `${prefix}-connect`, className: 'yx-refresh yx-account-link' });
+    const connect = button(document, dashboard ? '连接题库' : '获取 Token', () => onConnect?.(), { id: `${prefix}-connect`, className: 'yx-refresh yx-account-link', title: '一键授权并自动同步题库 Token' });
     const tokenGuide = dashboard ? null : element(document, 'div', { className: 'yx-token-guide' }, [
-        element(document, 'p', { text: '在题库网站的「脚本接入」中复制完整 Token，粘贴后点击保存。' }), connect,
+        element(document, 'p', { text: '点击「获取 Token」在题库网站一键授权自动同步，也可从「脚本接入」复制粘贴完整 Token。' }), connect,
     ]);
     const ai = element(document, 'input', { id: dashboard ? 'yixue-option-doAI' : `${prefix}-ai`, type: 'checkbox' });
     ai.addEventListener('change', () => settings.set('doAI', ai.checked));

@@ -15,8 +15,8 @@ function classifyZhihuishu(href) {
     if (host !== 'zhihuishu.com' && !host.endsWith('.zhihuishu.com')) return null;
     // 明确区分智慧树作业与正式考试路由
     if (/\/atHomeworkExam\/stu\/homeworkQ\/exerciseList|\/homework\/|\/point\//i.test(path)) return 'work';
-    if (/\/(?:ReviewExam|studentReviewTestOrExam|stuExamWeb\.html|examloop|exam)(?:[/?#]|$)|\/atHomeworkExam\/stu\/examQ\/examexercise/i.test(path)
-        || ['smartcourseexam.zhihuishu.com', 'studentexamcomh5.zhihuishu.com'].includes(host)) return 'exam';
+    if (/\/(?:ReviewExam|ReviewTestOrExam|studentReviewTestOrExam|stuExamWeb\.html|examloop|exam)(?:[/?#]|$)|\/atHomeworkExam\/stu\/examQ\/examexercise/i.test(path)
+        || ['smartcourseexam.zhihuishu.com', 'studentexamcomh5.zhihuishu.com', 'studentexambaseh5.zhihuishu.com'].includes(host)) return 'exam';
     if (host === 'onlineweb.zhihuishu.com' && /\/onlinestuh5(?:[/?#]|$)/.test(path)) return 'entry';
     if ([
         'studyvideoh5.zhihuishu.com',
@@ -24,8 +24,10 @@ function classifyZhihuishu(href) {
         'fusioncourseh5.zhihuishu.com',
         'ai-smart-course-student-pro.zhihuishu.com',
         'smartcoursestudent.zhihuishu.com',
+        'courseresource.zhihuishu.com',
+        'lc.zhihuishu.com',
     ].includes(host)) return 'study';
-    if (/\/(?:learnPage|singleCourse|aidedteaching\/sourceLearning|tools-hike\/studentStudyResource|study\/mastery)(?:[/?#]|$)/i.test(path)) return 'study';
+    if (/\/(?:learnPage|singleCourse|courseVideo|vod_room|aidedteaching\/sourceLearning|tools-hike\/studentStudyResource|study\/mastery)(?:[/?#]|$)/i.test(path)) return 'study';
     if (['studywisdomh5.zhihuishu.com', 'wisdom-mooc.zhihuishu.com'].includes(host) && /\/study\/(?:index|mastery)(?:[/?#]|$)/i.test(path)) return 'study';
     return null;
 }
@@ -35,6 +37,7 @@ const profiles = [
     { name: '共享课', list: 'li.video', current: '.current_play', done: '.time_icofinish', title: '.catalogue_title' },
     { name: '新共享课', list: '.child-main', current: '.current', done: '.finish-icon', parentDone: true, filter: item => Boolean(item.parentElement?.querySelector('.child-time')) },
     { name: '校内课', list: '.file-item', current: '.active', done: '.icon-finish', title: '.file-name' },
+    { name: '资源课', list: '.tree .chapter-tree-level2, .chapter-tree-level2', current: '.current-chapter,.active', done: '.finish-icon,.icon-finish', title: '.chapter-title,.title' },
     { name: '智慧课', list: '.chapter-content .chapter-item', current: '.current', done: '.finish-icon', children: '.chapter-content-second' },
     { name: '融合课', list: '.course-chapter-item,.fusion-lesson-item,.catalog-item', current: '.active,.current,.is-active', done: '.finish-icon,.finished-icon,.icon-finish', title: '.lesson-name,.title,.name' },
     { name: 'AI智慧课', list: '[class*="card-container"]', current: '.active', done: '.finished-icon', title: '.common-text,.video-title', activate: '.common-text,.video-title,.basic-info-video-card-container', filter: item => Boolean(item.querySelector('.icon-box.video,.icon-box.audio,[class*="icon-box"][class*="video"],[class*="icon-box"][class*="audio"]')) },
@@ -258,9 +261,12 @@ function createZhihuishuStudy({ document, window = document.defaultView, setting
         if (!media) return;
         const requested = Number(settings.get('beisu', 1));
         requestedRate = requested;
-        const rate = Number.isFinite(requested) && requested > 0 ? Math.min(requested, 16) : 1;
+        const host = String(window?.location?.hostname || '').toLowerCase();
+        const maxAllowed = (host === 'courseresource.zhihuishu.com' || host === 'lc.zhihuishu.com') ? 1.8 : 16;
+        const rate = Number.isFinite(requested) && requested > 0 ? Math.min(requested, maxAllowed) : 1;
         if (!setMediaPlaybackRate(media, rate)) notice('rate', '平台未接受所选倍速，已保留播放器设置。');
-        if (rate > 1.5) notice('rate-cap', '当前智慧树播放倍速高于 1.5 倍，请注意平台风控风险。');
+        if (maxAllowed === 1.8 && requested > 1.8) notice('rate-cap', '资源课/直播回放页最高限制 1.8 倍速，已自动调整为 1.8 倍速。');
+        else if (rate > 1.5) notice('rate-cap', '当前智慧树播放倍速高于 1.5 倍，请注意平台风控风险。');
     };
     const play = () => {
         if (!running || userPaused || blocked || !media || media.ended || playing) return;
