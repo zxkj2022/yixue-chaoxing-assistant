@@ -6,13 +6,13 @@
 
 **自动答题 ｜ OAuth 一键同步 Token ｜ 全能刷课 ｜ 海量题库 ｜ 37+ 平台一站式覆盖**
 
-[![Version](https://img.shields.io/badge/版本-v1.2.3.1-2563eb?style=flat-square)](https://raw.githubusercontent.com/zxkj2022/yixue-chaoxing-assistant/main/dist/%E6%98%93%E5%AD%A6%E8%B6%85%E6%98%9F%E5%AD%A6%E4%B9%A0%E9%80%9A%E5%8A%A9%E6%89%8B.user.js)
+[![Version](https://img.shields.io/badge/版本-v1.2.4-2563eb?style=flat-square)](https://raw.githubusercontent.com/zxkj2022/yixue-chaoxing-assistant/main/dist/%E6%98%93%E5%AD%A6%E8%B6%85%E6%98%9F%E5%AD%A6%E4%B9%A0%E9%80%9A%E5%8A%A9%E6%89%8B.user.js)
 [![Platforms](https://img.shields.io/badge/已适配平台-37%2B%20个主流网课平台-10b981?style=flat-square)](#-已适配平台一览按平台名或网址快速查找)
 [![Zero Deps](https://img.shields.io/badge/安全特性-无外部第三方依赖-0ea5e9?style=flat-square)](#-安全隐私与稳定守护)
 [![Managers](https://img.shields.io/badge/支持管理器-ScriptCat%20%7C%20Tampermonkey-f59e0b?style=flat-square)](#-安装与快速上手)
 [![License](https://img.shields.io/badge/许可协议-禁止二开-ef4444?style=flat-square)](#%EF%B8%8F-免责声明)
 
-[⚡ 一键安装脚本（v1.2.3.1）](https://raw.githubusercontent.com/zxkj2022/yixue-chaoxing-assistant/main/dist/%E6%98%93%E5%AD%A6%E8%B6%85%E6%98%9F%E5%AD%A6%E4%B9%A0%E9%80%9A%E5%8A%A9%E6%89%8B.user.js) ·
+[⚡ 一键安装脚本（v1.2.4）](https://raw.githubusercontent.com/zxkj2022/yixue-chaoxing-assistant/main/dist/%E6%98%93%E5%AD%A6%E8%B6%85%E6%98%9F%E5%AD%A6%E4%B9%A0%E9%80%9A%E5%8A%A9%E6%89%8B.user.js) ·
 [🌐 官方网站](https://www.yxzs.love/) ·
 [🐱 脚本猫发布页](https://scriptcat.org/zh-CN/script-show-page/8747) ·
 [💬 交流反馈 QQ 群：952042950](#-反馈与支持)
@@ -188,7 +188,7 @@ flowchart LR
 - 🐱 **[ScriptCat（脚本猫）](https://docs.scriptcat.org/)**（推荐）
 - 🐵 **[Tampermonkey（篡改猴）](https://www.tampermonkey.net/)**
 
-### 第二步：一键安装易学网课助手（v1.2.3.1）
+### 第二步：一键安装易学网课助手（v1.2.4）
 - 👉 **[点击此处直接安装（GitHub 最新版）](https://raw.githubusercontent.com/zxkj2022/yixue-chaoxing-assistant/main/dist/%E6%98%93%E5%AD%A6%E8%B6%85%E6%98%9F%E5%AD%A6%E4%B9%A0%E9%80%9A%E5%8A%A9%E6%89%8B.user.js)**
 - 🐱 **[前往 ScriptCat 发布页安装](https://scriptcat.org/zh-CN/script-show-page/8747)**
 
@@ -215,6 +215,20 @@ flowchart LR
 ---
 
 ## 🔄 更新日志
+
+### 🎉 v1.2.4（2027-01-02）—— 智慧树掌握度闭环 · 雨课堂/智慧职教增强 · 吸边悬浮球 · OAuth 体验优化
+- **OAuth 授权体验优化**：
+  - 新增 `GM_deleteValue` 凭据清理、Token 失效自动解绑、跨标签页解绑同步、短码一键复制、实时倒计时与弹窗内「解绑当前账号」按钮。
+- **智慧树掌握度自动提升闭环 & 大厅一键导课**：
+  - 新增掌握度热力图/AI 知识点扫描状态机，跳过免考项、练习页倒回首题并触发末题保存，单知识点无提升或达 3 次自动止损，结果页自动返回继续。
+  - 仅在已确认的掌握度专项练习页且同时满足 4 层安全闸门（专项路由 + 开启自动提交 + 匹配率达标 + 零未答题）时自动提交，常规考试/作业保持只填不交。
+  - 智慧树大厅新增 Vue 实例 + DOM 卡片双通道一键导入全部课程与队列连刷。
+- **雨课堂跨域考试 iframe 桥接 & 智慧职教 API/Vue 目录驱动**：
+  - 雨课堂新增 `examination.xuetangx.com/exam*` 与 `changjiang-exam.yuketang.cn/exam*` 跨源 `postMessage` 桥接（源白名单 + 单调 `epoch` 租约，只填不交）。
+  - 智慧职教新增 AI/SPOC 目录接口拉取、跳过锁定与测验节点、续播弹窗自动确认与 Vue 文档预览翻页。
+- **选项匹配精度 & 浮窗体验打磨**：
+  - 增强正负号（`+`/`-`/Unicode 负号）与大小写消歧匹配，降低数学/化学选项误判；加固 Shadow DOM `:host` 样式隔离。
+  - 新增可拖拽四边吸附迷你悬浮球与悬停快捷控制浮层（独立开关「刷课助手 / 答题助手」并支持一键展开完整面板）。
 
 ### 🎉 v1.2.3.1（2026-12-29）—— OAuth 一键授权自动同步 · 37+ 平台全景覆盖 · 6 大主流平台深度升级
 - **OAuth Device Flow 一键授权自动同步**：

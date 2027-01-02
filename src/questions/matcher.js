@@ -96,6 +96,31 @@ function normalizeText(value) {
     return stripOptionLabel(value).toLowerCase().replace(/[\s\u200b-\u200d\ufeff]/g, '').replace(/[。?？!！:：;；，,]+$/g, '');
 }
 
+function normalizeSignedText(value) {
+    return stripOptionLabel(value)
+        .replace(/[\u2212\uFF0D\u2013\u2014\uFE63]/g, '-')
+        .replace(/[\uFF0B\uFE62]/g, '+')
+        .replace(/[\s\u200b-\u200d\ufeff]/g, '')
+        .replace(/[。?？!！:：;；，,]+$/g, '')
+        .toLowerCase();
+}
+
+function narrowCandidates(answer, candidates, options) {
+    if (!Array.isArray(candidates) || candidates.length <= 1) return candidates || [];
+    const normalizers = [
+        text => normalizeSignedText(text),
+        text => stripOptionLabel(text).replace(/[\s\u200b-\u200d\ufeff]/g, '').toLowerCase(),
+        text => stripOptionLabel(text).replace(/[\s\u200b-\u200d\ufeff]/g, ''),
+    ];
+    for (const normalize of normalizers) {
+        const target = normalize(answer);
+        if (!target) continue;
+        const strict = candidates.filter(index => normalize(options[index]) === target);
+        if (strict.length > 0 && strict.length < candidates.length) return strict;
+    }
+    return candidates;
+}
+
 function normalizePresentation(value) {
     let text = String(value ?? '');
     if (text.includes('<')) {
@@ -110,7 +135,7 @@ function normalizePresentation(value) {
     });
     // Only equivalent separators between Chinese prose are relaxed. Keep numeric
     // commas, decimal points, Latin expressions and mathematical operators intact.
-    return normalizeText(text).replace(/(\p{Script=Han})[,;:、。]+(?=\p{Script=Han})/gu, '$1,');
+    return normalizeSignedText(text).replace(/(\p{Script=Han})[,;:、。]+(?=\p{Script=Han})/gu, '$1,');
 }
 
 function splitAnswer(value, { allowSingleHash = true } = {}) {
@@ -264,6 +289,7 @@ function matchAnswer(question, answer, { answerFormat = 'text' } = {}) {
         return { matched: true, indices, values: [] };
     }
     const keys = options.map(normalizeText);
+    const signedKeys = options.map(normalizeSignedText);
     const presentationKeys = options.map(normalizePresentation);
     const judge = type === 'judge' || Boolean(booleanOptions);
     const optionMatches = part => {
@@ -271,9 +297,13 @@ function matchAnswer(question, answer, { answerFormat = 'text' } = {}) {
         if (truth !== null) return options.flatMap((option, index) => booleanValue(option) === truth ? [index] : []);
         const key = normalizeText(part);
         const exact = keys.flatMap((value, index) => value === key ? [index] : []);
-        if (exact.length) return exact;
+        if (exact.length) return narrowCandidates(part, exact, options);
+        const signed = normalizeSignedText(part);
+        const signedMatches = signed ? signedKeys.flatMap((value, index) => value === signed ? [index] : []) : [];
+        if (signedMatches.length) return narrowCandidates(part, signedMatches, options);
         const presentation = normalizePresentation(part);
-        return presentation ? presentationKeys.flatMap((value, index) => value === presentation ? [index] : []) : [];
+        const presMatches = presentation ? presentationKeys.flatMap((value, index) => value === presentation ? [index] : []) : [];
+        return narrowCandidates(part, presMatches, options);
     };
     // A complete option can itself contain '#', commas or letter sequences.
     // Resolve the whole body before interpreting it as several answer parts.
@@ -306,7 +336,7 @@ function matchAnswer(question, answer, { answerFormat = 'text' } = {}) {
 }
 
 module.exports = {
-    matchAnswer, normalizeText, normalizeType, splitAnswer, splitFillAnswer, stripOptionLabel,
+    matchAnswer, normalizeText, normalizeSignedText, narrowCandidates, normalizeType, splitAnswer, splitFillAnswer, stripOptionLabel,
     booleanValue, isBooleanChoice, normalizeBooleanOptions,
     isEditorNoiseText, dedupeDirtyJudgeOptions, cleanScrapedOptions, extractSubTypeLabel, formatQueryTitle,
 };

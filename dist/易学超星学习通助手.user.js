@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name          超星学习通｜知到智慧树 免费网课助手 - 易学 网课助手｜自动答题｜免费搜题｜全能刷课｜海量题库
 // @namespace     易学团队
-// @version       1.2.3.1
+// @version       1.2.4
 // @description   超星学习通、知到智慧树免费网课助手（刷课脚本）：自动刷课、自动答题、视频倍速、多课队列连刷、人脸/验证码智能提醒、解除复制粘贴限制，题库 + AI 双引擎支持 OAuth 一键授权自动同步 Token。全面支持雨课堂、中国大学MOOC、智慧职教、学堂在线、U校园、WE Learn、青书学堂、出头科技、国家开放大学、安全微伴、优学院、酷学院、网梯、蓝墨云班课、景德镇艺术职业学院、绎通云、山东专技、西财在线、成都职业培训网络学院、华医网、举名教育、河南继续医学教育、浙江在线开放课程（zjooc.cn）、呼伦贝尔专技（chinahrt.cn）、四川干部网络学院、湖北专技（chinamde.cn）、福建开大三明学院、弘成学起Plus 通用（sccchina.net/chinaedu.net/鲁东/山东第一医大/智城/杭电）、小象学习、上海大学继教、智慧航安、亿学宝、人社优培等 37+ 平台｜超星字体加密解析｜严格域名白名单零外部依赖
 // @author        三街网络
 // @copyright     2026 三街网络，保留所有权利
@@ -107,6 +107,7 @@
 // @grant         GM_info
 // @grant         GM_getValue
 // @grant         GM_setValue
+// @grant         GM_deleteValue
 // @grant         GM_addValueChangeListener
 // @grant         GM_removeValueChangeListener
 // @grant         GM_registerMenuCommand
@@ -202,12 +203,15 @@ const SEARCH_RATE_LIMIT_BASE_MS = 2000;
 const SEARCH_MAX_RETRIES = 2;
 const DELIVERED_CACHE_LIMIT = 200;
 const OAUTH_CLIENT_ID = 'app_ys_dcb264a867e45f67';
-const OAUTH_ALLOWED_HOSTS = new Set(['tk.sanzwk.com', 'api.sanzwk.com']);
+const OAUTH_WEBSITE = 'https://tk.sanzwk.com';
+const OAUTH_ALLOWED_HOSTS = new Set(['tk.sanzwk.com', 'sanzwk.com']);
 const isSafeAuthorizeUrl = raw => {
     try {
         const url = new URL(String(raw || ''));
         if (url.protocol !== 'https:' || url.username || url.password) return '';
-        return OAUTH_ALLOWED_HOSTS.has(url.hostname.toLowerCase()) ? url.href : '';
+        if (!OAUTH_ALLOWED_HOSTS.has(url.hostname.toLowerCase())) return '';
+        if (!/^\/authorize\/?$/i.test(url.pathname) || !url.searchParams.get('code')?.trim()) return '';
+        return url.href;
     } catch (_) {
         return '';
     }
@@ -236,7 +240,7 @@ const cleanBankOptions = (rawOptions, type, toText) => {
         });
 };
 // Standalone transport: the page code below consumes a normalized answer string.
-function createQuestionBankClient({ request, getValue, setValue, toText = value => String(value ?? ''), now = () => Date.now() }) {
+function createQuestionBankClient({ request, getValue, setValue, deleteValue, fetchImpl, clearOnUnauthorized = false, toText = value => String(value ?? ''), now = () => Date.now() }) {
     const defaultBase = 'https://api.sanzwk.com';
     const legacyBase = 'https://tk.sanzwk.com';
     const canonicalBase = value => value === legacyBase ? defaultBase : value;
@@ -252,11 +256,13 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
     let balance = null, balanceError = '', balanceIdentity = '', balanceEpoch = 0;
     let balanceFlight = null, balanceAttempt = null, balanceRetryAt = 0, balanceUpdatedAt = 0;
     const balanceListeners = new Set();
+    const unauthorizedListeners = new Set();
     let compatibilityUntil = 0, compatibilityProbeAfter = 0, compatibilityFlight = null, routeEpoch = 0;
     const resetRoute = () => { routeEpoch++; compatibilityUntil = 0; compatibilityProbeAfter = 0; compatibilityFlight = null; };
     let capability = null, capabilityError = '', capabilityIdentity = '', capabilityFlight = null, capabilityAttempt = null, capabilityRetryAt = 0, capabilityUpdatedAt = 0, capabilityEpoch = 0;
     const aiReasons = { account_disabled: '账户未开启 AI，请到题库账户设置开启', plan_disallowed: '当前套餐不允许 AI', service_unavailable: 'AI 服务未就绪', unsupported_model: '当前 AI 模型暂不支持', insufficient_points: 'AI 所需积分不足', not_requested: '本次未请求 AI', answer_found: '普通题源已命中，无需 AI', cache_hit: '使用 AI 缓存结果', interrupted: 'AI 查询已中断', query_error: '查询异常，未完成 AI 查询', none: 'AI 可用' };
     const notifyBalance = () => { for (const listener of balanceListeners) { try { listener(); } catch (_) {} } };
+    const notifyUnauthorized = info => { for (const listener of unauthorizedListeners) { try { listener(info); } catch (_) {} } };
     const resetBalance = () => {
         capabilityEpoch++;
         capability = null; capabilityError = ''; capabilityIdentity = ''; capabilityFlight = null; capabilityAttempt = null; capabilityRetryAt = 0; capabilityUpdatedAt = 0;
@@ -274,11 +280,40 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
         const origin = getValue('yixueApiTokenOrigin', defaultBase);
         return canonicalBase(origin) === defaultBase && isValidToken(token) ? token : '';
     };
+    let knownToken = getToken();
     const clearCollection = () => {
         setValue('yixueSubmissionToken', '');
         setValue('yixueSubmissionConsent', false);
         setValue('yixueSubmissionSeen', '');
         for (const key of ['yixueSubmissionOwner', 'yixueSubmissionHistory', 'yixueSubmissionRetry', 'yixueSubmissionProvision', 'yixueSubmissionNext']) setValue(key, null);
+    };
+    const removeStoredToken = () => {
+        if (typeof deleteValue === 'function') {
+            try { deleteValue(tokenKey); return; } catch (_) {}
+        }
+        setValue(tokenKey, '');
+    };
+    const clearToken = ({ reason = 'manual', keepBlocked = false } = {}) => {
+        const hadToken = Boolean(getToken() || knownToken);
+        removeStoredToken();
+        setValue(pendingKey, {});
+        setValue('yixueTokenRevision', uuid());
+        deliveredCache.clear();
+        clearCollection();
+        knownToken = '';
+        usage = '尚未查询题目';
+        if (!keepBlocked) blocked = null;
+        resetBalance();
+        if (reason === 'unauthorized' && hadToken) notifyUnauthorized({ reason, cleared: true });
+        return hadToken;
+    };
+    const handleUnauthorized = (usedToken, endpoint, { keepBlocked = false } = {}) => {
+        if (!usedToken || getToken() !== usedToken) return;
+        if (clearOnUnauthorized) {
+            clearToken({ reason: 'unauthorized', keepBlocked });
+        } else {
+            notifyUnauthorized({ reason: 'unauthorized', endpoint, cleared: false });
+        }
     };
     const setToken = value => {
         if (!isValidToken(value)) throw new Error('请完整复制题库「脚本接入」中的 Token；支持新版无前缀 Token，也兼容已有 ys_、tk_ Token。');
@@ -292,6 +327,7 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
         }
         setValue(tokenKey, value);
         setValue('yixueApiTokenOrigin', defaultBase);
+        knownToken = value;
         blocked = null;
     };
     const routeState = () => {
@@ -447,6 +483,7 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
                 capabilityError = ({ 401: 'AI 状态查询失败：Token 无效', 403: 'AI 状态查询未获授权', 404: '题库暂未提供 AI 能力查询，仍可正常搜题', 429: 'AI 状态查询过于频繁，请稍后刷新' })[response.status] || requestErrorLabel(response, 'AI 状态响应格式不匹配，请稍后刷新');
                 if ([401, 403].includes(response.status)) capability = null;
                 if ([404, 429].includes(response.status)) capabilityRetryAt = now() + 60000;
+                if (response.status === 401) handleUnauthorized(token, '/api/v1/capabilities');
             }
         }).finally(() => { if (capabilityFlight === flight) { capabilityFlight = null; notifyBalance(); } }).then(capabilitiesState);
         return flight.promise;
@@ -496,6 +533,7 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
                 balanceError = errors[response.status] || requestErrorLabel(response, '余额响应格式不匹配');
                 if ([401, 403].includes(response.status)) balance = null;
                 if ([404, 429].includes(response.status)) balanceRetryAt = now() + 60000;
+                if (response.status === 401) handleUnauthorized(token, '/api/v1/balance');
             }
         }).finally(() => { if (balanceFlight === flight) { balanceFlight = null; notifyBalance(); } }).then(balanceState);
         return flight.promise;
@@ -597,6 +635,7 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
         if (messages[response.status]) {
             if (response.status !== 429) forget();
             blocked = fail(messages[response.status], true);
+            if (response.status === 401) handleUnauthorized(token, '/api/v1/search', { keepBlocked: true });
             return blocked;
         }
         if (response.status === 422) { forget(); return fail('题目字段或请求标识未通过题库校验。'); }
@@ -642,18 +681,61 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
         rememberDelivered(idempotencyKey, result);
         return result;
     };
-    let oauthFallbackUntil = 0;
-    const oauthOrigin = () => (now() < oauthFallbackUntil ? legacyBase : routeState().activeOrigin);
-    const oauthJsonRequest = async (path, options = {}) => {
-        const origin = options.origin || oauthOrigin();
-        const response = await rawJsonRequest(path, { ...options, origin });
-        if (options.signal?.aborted || response.aborted) return { ...response, origin, aborted: true };
-        const shouldFallback = !options.origin && origin === defaultBase
-            && ([404, 502, 503, 525, 526].includes(response.status) || response.reason === 'tls' || response.reason === 'network');
-        if (!shouldFallback) return { ...response, origin };
-        const fallbackResponse = await rawJsonRequest(path, { ...options, origin: legacyBase });
-        if (fallbackResponse.status === 200) oauthFallbackUntil = now() + 600000;
-        return { ...fallbackResponse, origin: legacyBase };
+    let oauthSession = 0;
+    const cancelOAuth = () => { oauthSession += 1; };
+    const oauthJsonRequest = (path, { method = 'GET', body, timeout = 15000, signal } = {}) => {
+        const origin = defaultBase;
+        const url = origin + path;
+        const headers = { Accept: 'application/json' };
+        if (body !== undefined) headers['Content-Type'] = 'application/json';
+        if (typeof request === 'function') {
+            return new Promise(resolve => {
+                let handle, settled = false;
+                const finish = result => { if (!settled) { settled = true; clearTimeout(timer); signal?.removeEventListener('abort', cancel); resolve({ origin, ...result }); } };
+                const cancel = () => { finish({ status: 0, aborted: true }); try { handle?.abort(); } catch (_) {} };
+                const timer = setTimeout(() => { finish({ status: 0, reason: 'timeout' }); try { handle?.abort(); } catch (_) {} }, timeout);
+                if (signal?.aborted) { cancel(); return; }
+                signal?.addEventListener('abort', cancel, { once: true });
+                try {
+                    handle = request({
+                        method, url, headers, anonymous: true, redirect: 'error', timeout,
+                        ...(body === undefined ? {} : { data: JSON.stringify(body) }),
+                        onload: response => {
+                            try {
+                                if (response.finalUrl && new URL(response.finalUrl).origin !== origin) return finish({ status: 0, reason: 'redirect' });
+                                const payload = JSON.parse(response.responseText || '{}');
+                                finish({ status: response.status, body: payload && typeof payload === 'object' ? payload : {} });
+                            } catch (_) { finish({ status: response.status || 0, reason: 'format' }); }
+                        },
+                        onerror: error => finish({ status: 0, reason: classifyRequestError(error) }),
+                        ontimeout: () => finish({ status: 0, reason: 'timeout' }),
+                        onabort: () => finish({ status: 0, reason: 'aborted' }),
+                    });
+                } catch (error) { finish({ status: 0, reason: classifyRequestError(error) }); }
+            });
+        }
+        const fetcher = typeof fetchImpl === 'function' ? fetchImpl : (typeof fetch === 'function' ? fetch : null);
+        if (!fetcher) return Promise.resolve({ origin, status: 0, reason: 'network' });
+        const controller = new AbortController();
+        let timedOut = false;
+        const onAbort = () => controller.abort();
+        if (signal?.aborted) return Promise.resolve({ origin, status: 0, aborted: true });
+        signal?.addEventListener('abort', onAbort, { once: true });
+        const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeout);
+        return Promise.resolve(fetcher(url, {
+            method, mode: 'cors', credentials: 'omit', headers,
+            ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+            signal: controller.signal,
+        })).then(async resp => {
+            const raw = await resp.text();
+            try {
+                const payload = JSON.parse(raw || '{}');
+                return { origin, status: resp.status, body: payload && typeof payload === 'object' ? payload : {} };
+            } catch (_) { return { origin, status: resp.status || 0, reason: 'format' }; }
+        }, error => ({
+            origin, status: 0,
+            ...(signal?.aborted ? { aborted: true } : { reason: timedOut ? 'timeout' : classifyRequestError(error) }),
+        })).finally(() => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); });
     };
     const startOAuthDeviceFlow = async ({ signal, clientId = OAUTH_CLIENT_ID } = {}) => {
         const bodyPayload = clientId ? { client_id: String(clientId).trim() } : {};
@@ -674,8 +756,8 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
         const interval = Math.max(2, Math.min(30, Number(response.body.interval) || 2));
         return { deviceCode, code, authorizeUrl, expiresIn, interval, origin: response.origin };
     };
-    const pollOAuthDeviceToken = async (deviceCode, { signal, origin } = {}) => {
-        const response = await oauthJsonRequest('/api/v1/oauth/token?device_code=' + encodeURIComponent(String(deviceCode || '')), { method: 'GET', timeout: 15000, signal, origin });
+    const pollOAuthDeviceToken = async (deviceCode, { signal } = {}) => {
+        const response = await oauthJsonRequest('/api/v1/oauth/token?device_code=' + encodeURIComponent(String(deviceCode || '')), { method: 'GET', timeout: 15000, signal });
         if (response.aborted || signal?.aborted) throw abortError('已取消授权');
         if (response.status === 429) return { status: 'rate_limited' };
         if (response.status === 200 && response.body) {
@@ -716,66 +798,92 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
             doc.addEventListener('visibilitychange', onVisible);
         });
     };
-    const authorizeWithOAuth = async ({ openTab, onOpened, onStatus, signal, wait = delay, document: doc, clientId = OAUTH_CLIENT_ID } = {}) => {
+    const authorizeWithOAuth = async ({ openTab, onOpened, onStatus, onTick, signal, wait = delay, document: doc, clientId = OAUTH_CLIENT_ID } = {}) => {
+        const sid = ++oauthSession;
+        const isCancelled = () => sid !== oauthSession || Boolean(signal?.aborted);
         const flow = await startOAuthDeviceFlow({ signal, clientId });
-        try { openTab?.(flow.authorizeUrl); } catch (_) {}
+        if (isCancelled()) throw abortError('已取消授权');
         onOpened?.({ code: flow.code, authorizeUrl: flow.authorizeUrl, expiresIn: flow.expiresIn, interval: flow.interval });
+        try { openTab?.(flow.authorizeUrl); } catch (_) {}
         const deadline = now() + flow.expiresIn * 1000;
         let pollMs = Math.max(2000, flow.interval * 1000);
         let transientErrors = 0;
         let lastPollAt = now();
-        while (now() < deadline) {
-            if (signal?.aborted) throw abortError('已取消授权');
-            const remainingMs = Math.min(pollMs, Math.max(100, deadline - now()));
-            await waitPollWindow(remainingMs, { signal, wait, document: doc, lastPollAt });
-            if (signal?.aborted) throw abortError('已取消授权');
-            lastPollAt = now();
-            const polled = await pollOAuthDeviceToken(flow.deviceCode, { signal, origin: flow.origin });
-            if (polled.status === 'approved') {
-                setToken(polled.token);
-                onStatus?.({ status: 'approved' });
-                return polled.token;
+        const emitTick = () => {
+            const left = Math.max(0, Math.ceil((deadline - now()) / 1000));
+            onTick?.(left);
+            return left;
+        };
+        emitTick();
+        const tickTimer = typeof onTick === 'function' && wait === delay ? setInterval(() => { if (!isCancelled()) emitTick(); }, 1000) : null;
+        try {
+            while (now() < deadline) {
+                if (isCancelled()) throw abortError('已取消授权');
+                const remainingMs = Math.min(pollMs, Math.max(100, deadline - now()));
+                await waitPollWindow(remainingMs, { signal, wait, document: doc, lastPollAt });
+                if (isCancelled()) throw abortError('已取消授权');
+                lastPollAt = now();
+                const polled = await pollOAuthDeviceToken(flow.deviceCode, { signal });
+                if (isCancelled()) throw abortError('已取消授权');
+                if (polled.status === 'approved') {
+                    setToken(polled.token);
+                    onStatus?.({ status: 'approved' });
+                    return polled.token;
+                }
+                if (polled.status === 'expired') {
+                    onStatus?.({ status: 'expired' });
+                    throw new Error('授权已过期或被取消，请重新发起授权。');
+                }
+                if (polled.status === 'rate_limited') {
+                    pollMs = Math.min(10000, Math.round(pollMs * 2));
+                    const remainingSeconds = emitTick();
+                    onStatus?.({ status: 'pending', remainingSeconds });
+                    continue;
+                }
+                if (polled.status === 'retryable_error') {
+                    transientErrors++;
+                    if (transientErrors >= 5) throw new Error(polled.message || '网络连接异常，未能获取授权结果。');
+                    pollMs = Math.min(10000, pollMs + 2000);
+                    const remainingSeconds = emitTick();
+                    onStatus?.({ status: 'pending', remainingSeconds });
+                    continue;
+                }
+                transientErrors = 0;
+                const remainingSeconds = emitTick();
+                onStatus?.({ status: 'pending', remainingSeconds });
             }
-            if (polled.status === 'expired') {
-                onStatus?.({ status: 'expired' });
-                throw new Error('授权已过期或被取消，请重新发起授权。');
-            }
-            if (polled.status === 'rate_limited') {
-                pollMs = Math.min(10000, Math.round(pollMs * 1.5));
-                onStatus?.({ status: 'pending', remainingSeconds: Math.max(0, Math.ceil((deadline - now()) / 1000)) });
-                continue;
-            }
-            if (polled.status === 'retryable_error') {
-                transientErrors++;
-                if (transientErrors >= 5) throw new Error(polled.message || '网络连接异常，未能获取授权结果。');
-                continue;
-            }
-            transientErrors = 0;
-            onStatus?.({ status: 'pending', remainingSeconds: Math.max(0, Math.ceil((deadline - now()) / 1000)) });
+            onStatus?.({ status: 'expired' });
+            throw new Error('等待授权超时，请重新点击一键授权。');
+        } finally {
+            if (tickTimer !== null) clearInterval(tickTimer);
         }
-        onStatus?.({ status: 'expired' });
-        throw new Error('等待授权超时，请重新点击一键授权。');
     };
     const syncExternalToken = () => {
+        const latest = getToken();
         const nextIdentity = currentBalanceIdentity();
-        const changed = (balanceIdentity && balanceIdentity !== nextIdentity) || (capabilityIdentity && capabilityIdentity !== nextIdentity) || (!balanceIdentity && Boolean(getToken()));
+        const changed = latest !== knownToken
+            || (balanceIdentity && balanceIdentity !== nextIdentity)
+            || (capabilityIdentity && capabilityIdentity !== nextIdentity)
+            || (!balanceIdentity && Boolean(latest));
         if (!changed) return false;
+        knownToken = latest;
         blocked = null;
         deliveredCache.clear();
         usage = '尚未查询题目';
         resetBalance();
-        if (getToken()) {
+        if (latest) {
             void refreshBalance().catch(() => {});
             void refreshCapabilities().catch(() => {});
         }
         return true;
     };
     return {
-        base, routeState, website: () => legacyBase, oauthClientId: OAUTH_CLIENT_ID,
-        getToken, setToken, isValidToken, syncExternalToken, search, usageLabel: () => usage, resume: () => { blocked = null; },
-        startOAuthDeviceFlow, pollOAuthDeviceToken, authorizeWithOAuth,
+        base, routeState, website: () => OAUTH_WEBSITE, oauthClientId: OAUTH_CLIENT_ID,
+        getToken, setToken, clearToken, isValidToken, syncExternalToken, search, usageLabel: () => usage, resume: () => { blocked = null; },
+        startOAuthDeviceFlow, pollOAuthDeviceToken, authorizeWithOAuth, cancelOAuth,
         refreshBalance, balanceState, balanceLabel, refreshCapabilities, capabilitiesState, capabilitiesLabel,
         onBalanceChange: listener => { balanceListeners.add(listener); return () => balanceListeners.delete(listener); },
+        onUnauthorized: listener => { unauthorizedListeners.add(listener); return () => unauthorizedListeners.delete(listener); },
         health: async () => { const result = await jsonRequest('/api/health', { timeout: 10000 }); return result.status === 200 && result.body?.status === 'ok'; },
         provisionSubmission: () => jsonRequest('/api/submission-tokens/provision', { method: 'POST', token: getToken(), body: {}, timeout: 15000 }),
         submitQuestions: (token, body, idempotencyKey) => jsonRequest('/api/question-submissions', { method: 'POST', token, body, idempotencyKey, timeout: 15000 }),
@@ -1033,7 +1141,8 @@ const { createCourseRunner } = require('./platform/course-engine');
 const { createQuestionWorkflow, collectQuestions } = require('./questions/index');
 const { isReviewDocument } = require('./questions/reader');
 const { isReviewPath } = require('./questions/collection-answer');
-const { classifyZhihuishu, createZhihuishuStudy, setupPolymasPreviewBridge } = require('./platform/zhihuishu');
+const { classifyZhihuishu, createZhihuishuStudy, setupPolymasPreviewBridge, parseZhihuishuLobbyCourses } = require('./platform/zhihuishu');
+const { createMasteryController } = require('./platform/zhihuishu-mastery');
 const createScreenAwake = require('./core/screen-awake');
 const { createCourseActivity } = require('./core/course-activity');
 const { createChapterVisits, isVisitEnabled } = require('./platform/chapter-visits');
@@ -1086,9 +1195,20 @@ async function bootstrap({ restored = false } = {}) {
     lifetime.listen(window, 'pagehide', () => { activeController?.abort(); collection?.dispose(); ui?.destroy(); lifetime.dispose(); });
     if (route === 'entry' && !await claimCourseSurface(window, document, { signal: guard.signal })) { lifetime.dispose(); return; }
     guard.assertAllowed();
-    const store = { read: (key, fallback) => GM_getValue(key, fallback), write: (key, value) => GM_setValue(key, value) };
+    const store = {
+        read: (key, fallback) => GM_getValue(key, fallback),
+        write: (key, value) => GM_setValue(key, value),
+        remove: key => (typeof GM_deleteValue === 'function' ? GM_deleteValue(key) : GM_setValue(key, '')),
+    };
     const settings = createSettings(store);
-    const bank = createQuestionBankClient({ request: details => GM_xmlhttpRequest(details), getValue: store.read, setValue: store.write, toText });
+    const bank = createQuestionBankClient({
+        request: typeof GM_xmlhttpRequest === 'function' ? details => GM_xmlhttpRequest(details) : undefined,
+        getValue: store.read,
+        setValue: store.write,
+        deleteValue: store.remove,
+        clearOnUnauthorized: true,
+        toText,
+    });
     const access = createCourseAccess({ questionBank: bank, getValue: store.read, setValue: store.write });
     const context = readCourseContext(location.href, { title: document.title, cookie: document.cookie, document, serverHost: unsafeWindow.ServerHost?.mooc1Domain });
     if (route === 'dashboard' && context.origin !== location.origin) {
@@ -1113,11 +1233,11 @@ async function bootstrap({ restored = false } = {}) {
         if (typeof GM_openInTab === 'function') return GM_openInTab(url, { active: true, insert: true });
         return window.open(url, '_blank', 'noopener,noreferrer');
     };
-    ui = createUi({ document, window, bank, access, settings, updates, answerCache, openTab, onTokenSaved: () => collection.send() });
+    ui = createUi({ document, window, bank, access, settings, store, updates, answerCache, openTab, onTokenSaved: () => collection.send() });
     if (typeof GM_addValueChangeListener === 'function') {
         try {
             const tokenListenerId = GM_addValueChangeListener('shenchanranToken', (_name, _oldValue, _newValue, remote) => {
-                if (remote !== false && bank.syncExternalToken?.()) void collection.send().catch(() => {});
+                if (remote !== false && bank.syncExternalToken?.() && bank.getToken()) void collection.send().catch(() => {});
             });
             lifetime.add(() => {
                 if (typeof GM_removeValueChangeListener === 'function' && tokenListenerId !== undefined) {
@@ -1127,7 +1247,7 @@ async function bootstrap({ restored = false } = {}) {
         } catch (_) {}
     }
     lifetime.listen(document, 'visibilitychange', () => {
-        if (!document.hidden && bank.syncExternalToken?.()) void collection.send().catch(() => {});
+        if (!document.hidden && bank.syncExternalToken?.() && bank.getToken()) void collection.send().catch(() => {});
     });
     if (releaseDashboardPage) lifetime.add(releaseDashboardPage);
     if (window.top === window) void updates.check();
@@ -1175,22 +1295,51 @@ async function bootstrap({ restored = false } = {}) {
     }
 
     if (external) {
+        const fetchBytes = url => new Promise((resolve, reject) => {
+            GM_xmlhttpRequest({
+                method: 'GET', url, responseType: 'arraybuffer', timeout: 12000,
+                onload: res => {
+                    if (res.status >= 200 && res.status < 300 && res.response) resolve(new Uint8Array(res.response));
+                    else reject(new Error('HTTP ' + res.status));
+                },
+                onerror: () => reject(new Error('字体加载失败')),
+                ontimeout: () => reject(new Error('字体加载超时')),
+            });
+        });
         if (external.id === 'welearn' && external.mode === 'frame') {
             const { setupWelearnFrameBridge } = require('./platform/welearn');
             lifetime.add(setupWelearnFrameBridge({ document, window, settings, bank, answerCache, unsafeWindow: unwrapWindow(unsafeWindow) }));
             return;
         }
+        if ((external.id === 'yuketang' || external.id === 'xuetangx') && window !== window.top) {
+            const { isYktExamOrigin, setupYktExamFrameBridge } = require('./platform/yuketang');
+            if (isYktExamOrigin(location.href)) {
+                lifetime.add(setupYktExamFrameBridge({ document, window, settings, store, bank, answerCache, unsafeWindow: unwrapWindow(unsafeWindow), fetchBytes }));
+                return;
+            }
+        }
         const controller = new AbortController(); activeController = controller;
         let study = null;
+        let yktExamBridge = null;
         const panel = ui.showQuestionPanel({
             title: `${external.name}学习助手`,
             showClipboard: external.mode !== 'entry',
             onClipboardToggle: enabled => clipboard?.update(enabled),
             onPause: paused => study?.pause?.(paused),
+            onAssistChange: (kind, enabled) => {
+                if (kind === 'video') study?.pause?.(!enabled);
+                if (kind === 'answer') yktExamBridge?.sync?.();
+            },
             onConnect: () => ui.requestApiToken(),
             onRefresh: () => bank.refreshBalance({ force: true }),
             onAiToggle: enabled => settings.set('doAI', enabled),
         });
+        lifetime.add(bank.onUnauthorized(() => panel.log('题库 Token 已失效或被撤销，本地凭据已自动清理，请点击「连接题库」重新一键授权。', 'warning')));
+        if (external.id === 'yuketang' && window === window.top) {
+            const { createYktExamHostBridge } = require('./platform/yuketang');
+            yktExamBridge = createYktExamHostBridge({ document, window, settings, bank, onLog: panel.log, onSummary: res => panel.setSummary(res) });
+            lifetime.add(() => yktExamBridge.stop());
+        }
         if (external.mode === 'entry') {
             panel.log(`已识别 ${external.name}，请进入具体课程学习页或作业/考试页后使用。`);
             return;
@@ -1204,17 +1353,6 @@ async function bootstrap({ restored = false } = {}) {
             onLog: (msg, tone) => panel.log(msg, tone),
         });
         lifetime.add(() => extAttention.destroy());
-        const fetchBytes = url => new Promise((resolve, reject) => {
-            GM_xmlhttpRequest({
-                method: 'GET', url, responseType: 'arraybuffer', timeout: 12000,
-                onload: res => {
-                    if (res.status >= 200 && res.status < 300 && res.response) resolve(new Uint8Array(res.response));
-                    else reject(new Error('HTTP ' + res.status));
-                },
-                onerror: () => reject(new Error('字体加载失败')),
-                ontimeout: () => reject(new Error('字体加载超时')),
-            });
-        });
         const extQueue = createCourseQueue({ platform: external.id, store, window });
         lifetime.add(() => extQueue.destroy());
         const adapter = external.create({
@@ -1369,9 +1507,51 @@ async function bootstrap({ restored = false } = {}) {
             showClipboard: route === 'zhihuishu-study',
             onClipboardToggle: enabled => clipboard?.update(enabled),
             onPause: paused => study?.pause(paused),
+            onAssistChange: (kind, enabled) => { if (kind === 'video') study?.pause(!enabled); },
             onConnect: () => ui.requestApiToken(),
         });
-        if (route === 'zhihuishu-entry') { panel.log('请打开具体课程的学习页面，再点击开始播放。'); return; }
+        lifetime.add(bank.onUnauthorized(() => panel.log('题库 Token 已失效或被撤销，本地凭据已自动清理，请点击「连接题库」重新一键授权。', 'warning')));
+        const zhsQueue = createCourseQueue({ platform: 'zhihuishu', store, window });
+        lifetime.add(() => zhsQueue.destroy());
+        const queueBar = document.createElement('div'); queueBar.className = 'yixue-question-actions';
+        const queueStatus = document.createElement('p'); queueStatus.className = 'yixue-question-usage';
+        if (route === 'zhihuishu-entry') {
+            const importBtn = document.createElement('button'); importBtn.type = 'button'; importBtn.className = 'yixue-panel-button'; importBtn.textContent = '导入全部课程';
+            importBtn.addEventListener('click', () => {
+                const courses = parseZhihuishuLobbyCourses({ document, window });
+                if (!courses.length) {
+                    panel.log('未在当前大厅读取到未完成课程，请滚动加载课程列表后再试，或进入具体课程页加入队列。', 'warning');
+                    return;
+                }
+                const added = zhsQueue.addMany(courses);
+                panel.log(`已扫描到 ${courses.length} 门未完成课程，新增 ${added} 门进入智慧树多课队列。`, 'success');
+            });
+            const runLobbyQueueBtn = document.createElement('button'); runLobbyQueueBtn.type = 'button'; runLobbyQueueBtn.className = 'yixue-panel-button'; runLobbyQueueBtn.textContent = '队列连刷';
+            runLobbyQueueBtn.addEventListener('click', () => {
+                if (zhsQueue.snapshot().status === 'running') { zhsQueue.stop(); panel.log('已停止智慧树多课队列。'); return; }
+                if (!zhsQueue.snapshot().items.length) {
+                    const courses = parseZhihuishuLobbyCourses({ document, window });
+                    if (courses.length) zhsQueue.addMany(courses);
+                }
+                const started = zhsQueue.start();
+                if (!started.ok) { panel.log(started.reason === 'owned-by-other' ? '另一个标签页正在运行智慧树队列，请勿重复启动。' : '队列为空，请先点击「导入全部课程」。', 'warning'); return; }
+                if (started.item?.url) {
+                    panel.log(`开始智慧树多课队列连刷，正在进入：${started.item.name}`, 'info');
+                    window.location.href = started.item.url;
+                }
+            });
+            const clearLobbyBtn = document.createElement('button'); clearLobbyBtn.type = 'button'; clearLobbyBtn.className = 'yixue-panel-button'; clearLobbyBtn.textContent = '清空队列';
+            clearLobbyBtn.addEventListener('click', () => { zhsQueue.clear(); panel.log('已清空智慧树多课队列。'); });
+            queueBar.append(importBtn, runLobbyQueueBtn, clearLobbyBtn);
+            lifetime.add(zhsQueue.subscribe(snap => {
+                runLobbyQueueBtn.textContent = snap.status === 'running' ? '停止队列' : '队列连刷';
+                const doneCount = snap.items.filter(item => item.status === 'done').length;
+                queueStatus.textContent = snap.items.length ? `智慧树多课队列：已完成 ${doneCount}/${snap.items.length} 门${snap.status === 'running' ? '（连刷中）' : ''}` : '';
+            }));
+            (panel.bodyElement || panel.element.querySelector('.yixue-question-body')).prepend(queueBar, queueStatus);
+            panel.log('已识别智慧树课程大厅，可点击「导入全部课程」批量加入多课队列并一键连刷。');
+            return;
+        }
         const zhsAwake = createScreenAwake({ document, window });
         lifetime.add(() => zhsAwake.destroy());
         const zhsAttention = createAttentionGuard({
@@ -1381,11 +1561,8 @@ async function bootstrap({ restored = false } = {}) {
             onLog: (msg, tone) => panel.log(msg, tone),
         });
         lifetime.add(() => zhsAttention.destroy());
-        const zhsQueue = createCourseQueue({ platform: 'zhihuishu', store, window });
-        lifetime.add(() => zhsQueue.destroy());
+        const mastery = createMasteryController({ document, window, store, settings, onLog: panel.log });
         const actions = document.createElement('div'); actions.className = 'yixue-question-actions';
-        const queueBar = document.createElement('div'); queueBar.className = 'yixue-question-actions';
-        const queueStatus = document.createElement('p'); queueStatus.className = 'yixue-question-usage';
         const currentZhsEntry = () => ({ key: zhihuishuCourseKey(location.href), name: document.title.replace(/[-_].*$/, '').trim() || '智慧树课程', url: location.href });
         const workflow = createQuestionWorkflow({ bank, settings, transport, unsafeWindow: unwrapWindow(unsafeWindow), answerCache, onLog: panel.log, onQuestionProgress: item => panel.setQuestionState?.(item), waitIfPaused: panel.waitIfPaused, onCollect: collection.send });
         for (const [text, callback] of [['开始播放', () => { void panel.setPaused(false, { notify: false }); zhsAwake.update({ enabled: settings.get('keepAwake', true), running: true }); study.start(); }], ['下一资源', () => study.next()], ['停止播放', () => { zhsQueue.stop(); study.stop(); zhsAwake.update({ running: false }); void panel.setPaused(false, { notify: false }); }], ['查询当前练习', async () => {
@@ -1395,6 +1572,18 @@ async function bootstrap({ restored = false } = {}) {
             const button = document.createElement('button'); button.type = 'button'; button.className = 'yixue-panel-button'; button.textContent = text;
             button.addEventListener('click', callback); actions.append(button);
         }
+        const masteryToggle = document.createElement('button'); masteryToggle.type = 'button'; masteryToggle.className = 'yixue-panel-button yixue-ai-toggle';
+        masteryToggle.setAttribute('role', 'switch');
+        masteryToggle.setAttribute('aria-checked', String(settings.get('autoMastery', false) === true));
+        masteryToggle.textContent = '掌握度自动提升';
+        masteryToggle.addEventListener('click', () => {
+            const enabled = masteryToggle.getAttribute('aria-checked') !== 'true';
+            settings.set('autoMastery', enabled);
+            masteryToggle.setAttribute('aria-checked', String(enabled));
+            panel.log(enabled ? '已开启掌握度自动提升（仅掌握度练习达标后自动提交并回跳，正式考试绝不自动交卷）。' : '已关闭掌握度自动提升。');
+            if (enabled && mastery.isMasteryCenter()) mastery.pickAndEnterNextCard(zhihuishuCourseKey(location.href));
+        });
+        actions.append(masteryToggle);
         const addZhsQueueBtn = document.createElement('button'); addZhsQueueBtn.type = 'button'; addZhsQueueBtn.className = 'yixue-panel-button'; addZhsQueueBtn.textContent = '加入队列';
         addZhsQueueBtn.addEventListener('click', () => {
             const added = zhsQueue.add(currentZhsEntry());
@@ -1425,6 +1614,11 @@ async function bootstrap({ restored = false } = {}) {
             queueStatus.textContent = snap.items.length ? `智慧树多课队列：已完成 ${doneCount}/${snap.items.length} 门${snap.status === 'running' ? '（连刷中）' : ''}` : '';
         }));
         (panel.bodyElement || panel.element.querySelector('.yixue-question-body')).prepend(actions, queueBar, queueStatus);
+        if (mastery.isMasteryResult()) {
+            void mastery.handleResultReturn(controller.signal).catch(() => {});
+        } else if (mastery.isMasteryCenter() && settings.get('autoMastery', false) === true) {
+            window.setTimeout(() => { if (!controller.signal.aborted) mastery.pickAndEnterNextCard(zhihuishuCourseKey(location.href)); }, 1200);
+        }
         const statuses = { stopped: '已停止', paused: '已暂停', blocked: '等待处理验证码', waiting: '等待播放器', playing: '正在播放', ended: '播放结束', finished: '已遍历完成', switching: '正在切换资源' };
         let advancingZhsQueue = false;
         study = createZhihuishuStudy({
@@ -1760,10 +1954,13 @@ async function bootstrap({ restored = false } = {}) {
             onAiToggle: enabled => settings.set('doAI', enabled),
             onAutoNextToggle: enabled => settings.set('autoNextQuestion', enabled),
         });
+        lifetime.add(bank.onUnauthorized(() => panel.log('题库 Token 已失效或被撤销，本地凭据已自动清理，请点击「连接题库」重新一键授权。', 'warning')));
         if (route.endsWith('-list')) { panel.log(route === 'work-list' ? '脚本准备就绪，请进入作业' : '脚本准备就绪，请进入考试'); return; }
         if (route === 'exam' && !zhihuishu) {
             lifetime.add(require('./platform/exam-preview').protectExamTimer(unsafeWindow, { log: panel.log }));
         }
+        const zhsMastery = zhihuishu ? createMasteryController({ document, window, store, settings, onLog: panel.log }) : null;
+        if (zhsMastery) zhsMastery.recordPracticeEntry(location.href);
         const state = document.createElement('p'); state.dataset.yixueQuestionState = ''; state.style.cssText = 'margin:6px 0;font:12.5px/1.5 sans-serif;color:#526071';
         (panel.bodyElement || panel.element).append(state);
         const answer = async () => {
@@ -1788,6 +1985,11 @@ async function bootstrap({ restored = false } = {}) {
                     const view = await require('./platform/exam-preview').prepareExamPreview(document, { signal: controller.signal, log: panel.log });
                     if (view.mode === 'unavailable') { state.textContent = '请先确认整卷预览已打开，再查询参考答案。'; return; }
                 }
+                const isMasteryPractice = Boolean(zhsMastery?.isMasteryPractice());
+                if (isMasteryPractice) {
+                    state.textContent = '已识别智慧树掌握度练习，正在归位第 1 题…';
+                    await zhsMastery.rewindToFirstQuestion(controller.signal);
+                }
                 state.textContent = '正在查询并填写当前页面参考答案…';
                 const result = route === 'exam'
                     ? await require('./questions/navigation').runQuestionPages(workflow, document, {
@@ -1797,6 +1999,14 @@ async function bootstrap({ restored = false } = {}) {
                     })
                     : await workflow.run(document, { signal: controller.signal });
                 panel.setSummary(result);
+                if (isMasteryPractice && !result.stopped && result.total > 0) {
+                    const accuracy = (Number(result.answered || 0) / Number(result.total)) * 100;
+                    const submitOutcome = await zhsMastery.trySubmitMastery({ isMastery: true, accuracy, signal: controller.signal });
+                    if (submitOutcome.submitted) {
+                        state.textContent = `掌握度练习已自动提交（命中 ${result.answered}/${result.total} 题），等待跳转结果页…`;
+                        return;
+                    }
+                }
                 state.textContent = result.stopped ? '查询已停止，请查看日志核对题目加载、账户或额度。' : result.answered ? '已填写 ' + result.answered + ' 道参考答案，请人工核对。' : '没有确认写入参考答案，请查看题目日志。';
                 panel.log(result.answered ? route === 'work' ? '本次参考答案填写结束，请核对后保存或提交。' : '本次参考答案填写结束，请核对后继续，最终交卷由你确认。' : '本次没有确认填写答案，请检查未命中或未写入的具体原因。', result.answered ? 'info' : 'warning');
             } catch (error) { panel.log('答题流程已停止：' + error.message, 'danger'); }
@@ -3486,6 +3696,7 @@ const defaults = Object.freeze({
     // 本地后台守护进程（127.0.0.1:6503/add）仅支持在代码内手动开启，不在 UI 展示
     localDaemonEnabled: false, localDaemonUrl: 'http://127.0.0.1:6503/add',
     autoNextQuestion: true, autoMastery: false,
+    assistVideo: true, assistAnswer: true,
     beisu: 1, vgqtlv: 85, dailyLimitHours: 18,
 });
 function createSettings({ read, write }) {
@@ -3714,7 +3925,7 @@ module.exports = { createUpdateChecker, readManifest, compareVersions };
 module.exports = {
     "name": "超星学习通｜知到智慧树 免费网课助手 - 易学 网课助手｜自动答题｜免费搜题｜全能刷课｜海量题库",
     "namespace": "易学团队",
-    "version": "1.2.3.1",
+    "version": "1.2.4",
     "description": "超星学习通、知到智慧树免费网课助手（刷课脚本）：自动刷课、自动答题、视频倍速、多课队列连刷、人脸/验证码智能提醒、解除复制粘贴限制，题库 + AI 双引擎支持 OAuth 一键授权自动同步 Token。全面支持雨课堂、中国大学MOOC、智慧职教、学堂在线、U校园、WE Learn、青书学堂、出头科技、国家开放大学、安全微伴、优学院、酷学院、网梯、蓝墨云班课、景德镇艺术职业学院、绎通云、山东专技、西财在线、成都职业培训网络学院、华医网、举名教育、河南继续医学教育、浙江在线开放课程（zjooc.cn）、呼伦贝尔专技（chinahrt.cn）、四川干部网络学院、湖北专技（chinamde.cn）、福建开大三明学院、弘成学起Plus 通用（sccchina.net/chinaedu.net/鲁东/山东第一医大/智城/杭电）、小象学习、上海大学继教、智慧航安、亿学宝、人社优培等 37+ 平台｜超星字体加密解析｜严格域名白名单零外部依赖",
     "author": "三街网络",
     "copyright": "2026 三街网络，保留所有权利",
@@ -3825,6 +4036,7 @@ module.exports = {
         "GM_info",
         "GM_getValue",
         "GM_setValue",
+        "GM_deleteValue",
         "GM_addValueChangeListener",
         "GM_removeValueChangeListener",
         "GM_registerMenuCommand"
@@ -4965,8 +5177,16 @@ module.exports = { observeHostActions };
 "platform/icve.js": function (module, exports, require) {
 'use strict';
 
+const { unwrapWindow } = require('../core/primitives');
 const { createUniversalWatch, isElementVisible } = require('./universal-watch');
 const { createUniversalQuiz, readProfileQuestions } = require('./universal-quiz');
+
+const FOLDER_TYPES = new Set(['', '目录', '父节点', '子节点', '文件夹', '章节', '节点']);
+const KIND_BY_TYPE = Object.freeze({
+    视频: 'media', video: 'media', 音频: 'media', audio: 'media',
+    文档: 'doc', ppt: 'doc', pptx: 'doc', pdf: 'doc', word: 'doc', doc: 'doc', docx: 'doc', 图片: 'doc', 图文: 'doc',
+    测验: 'exam', 作业: 'exam', 考试: 'exam',
+});
 
 function classifyIcve(href) {
     try {
@@ -4987,7 +5207,255 @@ function icveCourseKey(href) {
     } catch (_) { return ''; }
 }
 
-function createIcveAdapter({ document, window = document?.defaultView, settings, bank, answerCache, unsafeWindow, attentionGuard, signal, emit = () => {}, onLog, onQuestionProgress, waitIfPaused } = {}) {
+function readIcveCookie(cookieStr, name) {
+    const prefix = `${name}=`;
+    const part = String(cookieStr || '').split(';').map(item => item.trim()).find(item => item.startsWith(prefix));
+    return part ? decodeURIComponent(part.slice(prefix.length)) : '';
+}
+
+function resolveIcveCellKind(fileType) {
+    const raw = String(fileType || '').trim();
+    const lower = raw.toLowerCase();
+    if (FOLDER_TYPES.has(raw)) return 'folder';
+    if (Object.hasOwn(KIND_BY_TYPE, raw)) return KIND_BY_TYPE[raw];
+    if (Object.hasOwn(KIND_BY_TYPE, lower)) return KIND_BY_TYPE[lower];
+    if (/mp4|m3u8|video|audio|mp3/i.test(lower)) return 'media';
+    if (/pdf|ppt|doc|img|pic|jpg|png|txt|html/i.test(lower)) return 'doc';
+    if (/exam|test|quiz|work/i.test(lower)) return 'exam';
+    return 'unsupported';
+}
+
+function isIcveNodeLocked(node, now = Date.now()) {
+    if (!node || typeof node !== 'object') return false;
+    return [
+        [node.controlType, node.fixedPublishTime],
+        [node.topicControlType, node.topicFixedPublishTime],
+        [node.cellControlType, node.cellFixedPublishTime],
+    ].some(([type, time]) => Number(type) === 2 && typeof time === 'string' && new Date(time).getTime() > now);
+}
+
+function flattenIcveCells(nodes, { chapterId = '', sorted = false, isDone = () => false, isLocked = isIcveNodeLocked } = {}) {
+    const list = Array.isArray(nodes) ? nodes.filter(item => item && typeof item === 'object') : [];
+    const ordered = sorted ? [...list].sort((a, b) => Number(a.sort ?? 0) - Number(b.sort ?? 0)) : list;
+    const out = [];
+    for (const node of ordered) {
+        const children = Array.isArray(node.children) ? node.children : (Array.isArray(node.childNodeList) ? node.childNodeList : []);
+        const fileType = String(node.fileType || node.categoryName || '').trim();
+        const kind = resolveIcveCellKind(fileType);
+        const id = String(node.id || node.cellId || '').trim();
+        if (children.length) {
+            out.push(...flattenIcveCells(children, { chapterId: chapterId || id, sorted, isDone, isLocked }));
+            continue;
+        }
+        if (!id || kind === 'folder' || kind === 'exam' || kind === 'unsupported' || isLocked(node)) continue;
+        out.push({
+            id,
+            chapterId: chapterId || String(node.parentId || ''),
+            title: String(node.name || node.cellName || node.title || id).trim(),
+            fileType,
+            kind,
+            done: Boolean(isDone(node)),
+            raw: node,
+        });
+    }
+    return out;
+}
+
+function pickNextIcveCell(cells, currentId, { visited = new Set() } = {}) {
+    if (!Array.isArray(cells) || !cells.length) return null;
+    const idx = currentId ? cells.findIndex(cell => cell.id === currentId) : -1;
+    const ordered = idx >= 0 ? [...cells.slice(idx + 1), ...cells.slice(0, idx)] : cells;
+    return ordered.find(cell => cell.id !== currentId && !cell.done && !visited.has(cell.id)) || null;
+}
+
+function findVueInstance(document, selector, predicate) {
+    try {
+        for (const el of document.querySelectorAll(selector)) {
+            const raw = unwrapWindow(el);
+            const vm = raw?.__vue__ || raw?.__vueParentComponent?.proxy;
+            if (vm && (!predicate || predicate(vm))) return vm;
+        }
+    } catch (_) {}
+    return null;
+}
+
+function acceptIcveResumeDialog(document) {
+    try {
+        const wraps = [...document.querySelectorAll('.el-message-box__wrapper, .el-dialog__wrapper, .ivu-modal-wrap')].filter(isElementVisible);
+        for (const wrap of wraps) {
+            const text = String(wrap.textContent || '');
+            if (!/继续学习|断点续播|上次学习|继续观看|确认继续/.test(text)) continue;
+            const confirm = [...wrap.querySelectorAll('button, .el-button--primary, .ivu-btn-primary')].find(
+                btn => isElementVisible(btn) && /确定|继续|确认|是/.test(String(btn.textContent || '').trim()),
+            );
+            if (confirm) { confirm.click(); return true; }
+        }
+    } catch (_) {}
+    return false;
+}
+
+function advanceIcveDocPreview(document) {
+    const preview = findVueInstance(document, '.FilePreview, [class*="FilePreview"]', vm => Array.isArray(vm.photoList) && vm.photoList.length > 0);
+    if (preview) {
+        const total = preview.photoList.length;
+        const cur = Number(preview.pageIndex ?? preview.currentPage ?? preview.activeIndex ?? 0);
+        if (cur >= total - 1) return 'done';
+        if (typeof preview.nextPage === 'function') {
+            try { preview.nextPage(); return 'progress'; } catch (_) {}
+        }
+        const nextBtn = [...document.querySelectorAll('.FilePreview .next, .MPreview-arrowRight, .next-page, .pdf-next, [class*="arrow-right"]')].find(isElementVisible);
+        if (nextBtn && !nextBtn.disabled) { nextBtn.click(); return 'progress'; }
+    }
+    const nextPage = [...document.querySelectorAll('.MPreview-arrowRight, .next-page, .pdf-next, [class*="arrow-right"]')].find(isElementVisible);
+    if (nextPage && !nextPage.disabled) { nextPage.click(); return 'progress'; }
+    return '';
+}
+
+function createIcveApiNavigator({ document, window = document?.defaultView, fetchJson, log = () => {} } = {}) {
+    const visited = new Set();
+    let cachedCells = null;
+    let loading = null;
+    const defaultFetchJson = async (url, token) => {
+        const headers = { Accept: 'application/json' };
+        if (token) headers.Authorization = token.startsWith('Bearer ') ? token : `Bearer ${token}`;
+        const resp = await window.fetch(url, { credentials: 'include', headers });
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        const body = await resp.json();
+        return body?.data ?? body?.rows ?? body;
+    };
+    const requestJson = typeof fetchJson === 'function' ? fetchJson : defaultFetchJson;
+
+    const host = String(window?.location?.hostname || '').toLowerCase();
+    const isAi = host === 'ai.icve.com.cn';
+    const isSpoc = host === 'zjy2.icve.com.cn';
+
+    const safeCookie = () => { try { return document?.cookie || ''; } catch (_) { return ''; } };
+
+    async function loadAiCells() {
+        const match = String(window.location.pathname || '').match(/\/excellent-study\/([^/]+)\/([^/]+)/);
+        if (!match) return [];
+        const [, courseId, courseInfoId] = match;
+        const token = readIcveCookie(safeCookie(), 'admin-token');
+        const q = (path, extra = {}) => `/prod-api/course/${path}?${new URLSearchParams({ courseId, courseInfoId, ...extra })}`;
+        const [chapters, doneList] = await Promise.all([
+            requestJson(q('courseDesign/getStudentDesignList'), token),
+            requestJson(q('studyRecord/completed/courseware'), token).catch(() => []),
+        ]);
+        const doneIds = new Set(Array.isArray(doneList) ? doneList.filter(id => typeof id === 'string') : []);
+        const groups = await Promise.all((Array.isArray(chapters) ? chapters : []).map(async chapter => {
+            const chapterId = String(chapter?.id || '');
+            if (!chapterId) return [];
+            const nodes = await requestJson(q('courseDesign/getCellList', { parentId: chapterId }), token).catch(() => []);
+            return flattenIcveCells(nodes, { chapterId, sorted: true, isDone: node => doneIds.has(String(node.id || '')) });
+        }));
+        return groups.flat();
+    }
+
+    async function loadSpocCells() {
+        const query = new URLSearchParams(window.location.search || '');
+        let sessionCourse = {};
+        try { sessionCourse = JSON.parse(window.sessionStorage?.getItem('courseInfo') || '{}') || {}; } catch (_) {}
+        const classId = query.get('classId') || String(sessionCourse.classId || '');
+        const token = readIcveCookie(safeCookie(), 'Token');
+        const q = (path, params) => `/prod-api/spoc/courseDesign/${path}?${new URLSearchParams(params)}`;
+        let courseId = query.get('courseId') || String(sessionCourse.courseId || '');
+        let courseInfoId = query.get('courseInfoId') || String(sessionCourse.courseInfoId || '');
+        const curCellId = query.get('id') || '';
+        if ((!courseId || !courseInfoId) && curCellId && classId) {
+            const info = await requestJson(q('getStudyCellInfo', { id: curCellId, classId }), token).catch(() => null);
+            if (info && typeof info === 'object') {
+                courseId = courseId || String(info.courseId || '');
+                courseInfoId = courseInfoId || String(info.courseInfoId || '');
+            }
+        }
+        if (!courseId || !courseInfoId || !classId) return [];
+        const course = { courseId, courseInfoId, classId };
+        const CHILD_LEVEL = { 父节点: 2, 子节点: 3 };
+        const expand = async node => {
+            const level = CHILD_LEVEL[String(node?.fileType || '').trim()];
+            if (!level) return node;
+            const children = await requestJson(q('study/record', { ...course, parentId: String(node.id || ''), level: String(level) }), token).catch(() => []);
+            if (!Array.isArray(children)) return node;
+            return { ...node, children: await Promise.all(children.map(expand)) };
+        };
+        const chapters = await requestJson(q('study/record', { ...course, parentId: '0', level: '1' }), token);
+        const cells = [];
+        for (const ch of (Array.isArray(chapters) ? chapters : [])) {
+            cells.push(...flattenIcveCells([await expand(ch)], {
+                chapterId: String(ch?.id || ''),
+                isDone: node => Number(node.speed) >= 100,
+            }));
+        }
+        return cells;
+    }
+
+    async function ensureCells(force = false) {
+        if (!isAi && !isSpoc) return [];
+        if (cachedCells && !force) return cachedCells;
+        if (loading) return loading;
+        loading = (isAi ? loadAiCells() : loadSpocCells())
+            .then(list => { cachedCells = Array.isArray(list) ? list : []; return cachedCells; })
+            .catch(() => cachedCells || [])
+            .finally(() => { loading = null; });
+        return loading;
+    }
+
+    function currentCellId() {
+        if (isAi) return document.querySelector('.panelList .node.active')?.id || new URLSearchParams(window.location.search).get('reid') || '';
+        if (isSpoc) return new URLSearchParams(window.location.search).get('id') || '';
+        return '';
+    }
+
+    async function openCell(cell) {
+        if (!cell) return false;
+        visited.add(cell.id);
+        if (isAi) {
+            let node = document.getElementById(cell.id);
+            if (!node && cell.chapterId) {
+                document.getElementById(cell.chapterId)?.querySelector?.('.one-title')?.click();
+                node = document.getElementById(cell.id);
+            }
+            if (node) { node.click(); return true; }
+            const query = new URLSearchParams({ designId: cell.chapterId, reid: cell.id, isLast: '1' });
+            window.location.assign(`${window.location.pathname}?${query}`);
+            return true;
+        }
+        if (isSpoc) {
+            const vm = findVueInstance(document, 'div', candidate => typeof candidate.preNext === 'function' && typeof candidate.nextCourseWare === 'function');
+            if (vm) {
+                try { vm.preNext(cell.raw); return true; } catch (_) {}
+            }
+            try { window.localStorage?.setItem('courseList', JSON.stringify(cell.raw)); } catch (_) {}
+            const query = new URLSearchParams(window.location.search || '');
+            const classId = query.get('classId') || '';
+            const base = window.location.pathname.startsWith('/study/v2/') ? '/study/v2' : '/study';
+            const nextQuery = new URLSearchParams({ id: cell.id, classId, fileType: cell.fileType });
+            window.location.assign(`${base}/coursePreview/spoccourseIndex/courseware?${nextQuery}`);
+            return true;
+        }
+        return false;
+    }
+
+    function findNextAction() {
+        if (!isAi && !isSpoc) return null;
+        if (!cachedCells) {
+            void ensureCells();
+            return null;
+        }
+        const cur = currentCellId();
+        if (cur) visited.add(cur);
+        const next = pickNextIcveCell(cachedCells, cur, { visited });
+        if (!next) return null;
+        return () => {
+            log(`智慧职教接口目录切换下一课件：${next.title}`);
+            void openCell(next);
+        };
+    }
+
+    return { ensureCells, currentCellId, openCell, findNextAction };
+}
+
+function createIcveAdapter({ document, window = document?.defaultView, settings, bank, answerCache, unsafeWindow, attentionGuard, fetchJson, signal, emit = () => {}, onLog, onQuestionProgress, waitIfPaused } = {}) {
     const aiProfile = {
         id: 'icve-ai',
         name: '智慧职教 AI / MOOC 学院',
@@ -5030,7 +5498,15 @@ function createIcveAdapter({ document, window = document?.defaultView, settings,
         blanks: ['.tinymce-editor textarea', 'input[type="text"]', 'textarea'],
     };
 
+    const apiNav = createIcveApiNavigator({
+        document,
+        window,
+        fetchJson,
+        log: msg => (onLog || (text => emit({ type: 'log', message: text })))(msg),
+    });
+
     function createStudy() {
+        void apiNav.ensureCells();
         return createUniversalWatch({
             id: 'icve',
             name: '智慧职教',
@@ -5045,10 +5521,18 @@ function createIcveAdapter({ document, window = document?.defaultView, settings,
             playSelectors: ['.vjs-big-play-button', '.jw-icon-display', '.prism-big-play-btn', '[class*="big-play"]'],
             nextSelectors: ['.next-btn:not([disabled])', '.center_btn .ivu-btn:nth-child(2)', '[class*="next"]:not([disabled])'],
             captchaSelectors: ['.yidun_popup', '.geetest_panel'],
+            onPopup: ({ document: doc, log }) => {
+                if (acceptIcveResumeDialog(doc)) {
+                    log('智慧职教：已自动确认继续学习弹窗。');
+                    return 'pause';
+                }
+                return '';
+            },
+            findNext: () => apiNav.findNextAction(),
             onDocTask: ({ document: doc, ticks }) => {
-                const nextPage = [...doc.querySelectorAll('.MPreview-arrowRight, .next-page, .pdf-next, [class*="arrow-right"]')].find(isElementVisible);
-                if (nextPage && !nextPage.disabled) { nextPage.click(); return 'progress'; }
-                if (doc.querySelector('.MPreview-box, .doc-preview, .pdf-viewer') && ticks >= 4) return 'done';
+                const flipped = advanceIcveDocPreview(doc);
+                if (flipped) return flipped;
+                if (doc.querySelector('.FilePreview, .MPreview-box, .doc-preview, .pdf-viewer') && ticks >= 4) return 'done';
                 return '';
             },
         });
@@ -5081,13 +5565,26 @@ function createIcveAdapter({ document, window = document?.defaultView, settings,
     return {
         id: 'icve',
         name: '智慧职教',
+        apiNav,
         createStudy,
         createQuiz,
         courseKey: icveCourseKey,
     };
 }
 
-module.exports = { classifyIcve, icveCourseKey, createIcveAdapter };
+module.exports = {
+    classifyIcve,
+    icveCourseKey,
+    readIcveCookie,
+    resolveIcveCellKind,
+    isIcveNodeLocked,
+    flattenIcveCells,
+    pickNextIcveCell,
+    acceptIcveResumeDialog,
+    advanceIcveDocPreview,
+    createIcveApiNavigator,
+    createIcveAdapter,
+};
 },
 
 "platform/longtail.js": function (module, exports, require) {
@@ -8431,11 +8928,31 @@ const { createUniversalWatch, isElementVisible } = require('./universal-watch');
 const { createUniversalQuiz, readProfileQuestions } = require('./universal-quiz');
 const { createYktFontDecoder } = require('../questions/ykt-font');
 
+const YKT_EXAM_CHANNEL = 'yixue-ykt-exam-v1';
+const YKT_EXAM_HOSTS = new Set(['examination.xuetangx.com', 'changjiang-exam.yuketang.cn']);
+
+function isYktExamOrigin(hrefOrOrigin) {
+    try {
+        const url = new URL(hrefOrOrigin);
+        if (!/^https?:$/.test(url.protocol)) return false;
+        return YKT_EXAM_HOSTS.has(url.hostname.toLowerCase());
+    } catch (_) { return false; }
+}
+
+function isYktParentOrigin(origin) {
+    try {
+        const url = new URL(origin);
+        return /^https?:$/.test(url.protocol) && /(?:^|\.)yuketang\.cn$/i.test(url.hostname);
+    } catch (_) { return false; }
+}
+
 function classifyYuketang(href) {
     try {
         const url = new URL(href);
-        if (!/(^|\.)yuketang\.cn$/i.test(url.hostname)) return '';
+        const host = url.hostname.toLowerCase();
         const full = url.pathname + url.hash;
+        if (!/(^|\.)yuketang\.cn$/i.test(host)) return '';
+        if (YKT_EXAM_HOSTS.has(host) && /^\/exam/i.test(url.pathname)) return 'quiz';
         if (/\/ai-workspace\/.*(?:self-test|exercise|practice)|\/homework\/|\/exam\/|\/paper\/|\/exercise|studentExercise|quiz/i.test(full)) return 'quiz';
         if (/\/v2\/web\/|\/pro\/lms\/|\/video\/|\/lms\/learn|\/ppt\/|\/lesson\//i.test(full)) return 'study';
         return 'entry';
@@ -8448,6 +8965,148 @@ function yuketangCourseKey(href) {
         const m = (url.pathname + url.hash).match(/(?:studentLog|lms|course|classroom|sign)\/(\d+)/i);
         return m ? 'ykt:' + m[1] : 'ykt:' + url.hostname + url.pathname;
     } catch (_) { return ''; }
+}
+
+function createYktExamHostBridge({ document, window = document?.defaultView, settings, bank, onLog = () => {}, onSummary = () => {} } = {}) {
+    if (!document || !window) return { sync: () => false, stop: () => {} };
+    let target = null;
+    let epoch = 1;
+    let timer = null;
+    const findExamFrame = () => {
+        const frames = [...document.querySelectorAll('iframe#iframeQuizId, iframe[src*="examination.xuetangx.com/exam"], iframe[src*="changjiang-exam.yuketang.cn/exam"]')]
+            .filter(frame => isElementVisible(frame) && frame.contentWindow);
+        if (frames.length !== 1) return null;
+        const frame = frames[0];
+        let origin = '';
+        try {
+            const url = new URL(frame.getAttribute('src') || frame.src, window.location.href);
+            if (isYktExamOrigin(url.href)) origin = url.origin;
+        } catch (_) {}
+        return origin ? { win: frame.contentWindow, origin } : null;
+    };
+    const send = enabled => {
+        if (!target) return;
+        try {
+            target.win.postMessage({
+                channel: YKT_EXAM_CHANNEL,
+                type: 'sync',
+                enabled: Boolean(enabled),
+                epoch,
+            }, target.origin);
+        } catch (_) {}
+    };
+    const reset = () => {
+        send(false);
+        target = null;
+        epoch += 1;
+    };
+    const onMessage = event => {
+        if (!target || event.source !== target.win || event.origin !== target.origin) return;
+        const data = event.data;
+        if (!data || typeof data !== 'object' || data.channel !== YKT_EXAM_CHANNEL || data.epoch !== epoch) return;
+        if (data.type === 'summary' && Number.isFinite(data.total)) {
+            onSummary({ total: data.total, answered: data.answered || 0 });
+            const rate = data.total > 0 ? ((data.answered || 0) / data.total * 100).toFixed(1) : '0.0';
+            onLog(`雨课堂跨域试卷当前页已填 ${data.answered || 0}/${data.total} 题（匹配率 ${rate}%），请人工核对后保存或提交。`, 'info');
+        } else if (data.type === 'log' && typeof data.message === 'string') {
+            onLog(data.message, data.tone || 'info');
+        }
+    };
+    const sync = () => {
+        const found = findExamFrame();
+        if (target && (!found || target.win !== found.win || target.origin !== found.origin)) reset();
+        if (!found) return false;
+        const enabled = settings?.get?.('assistAnswer', true) !== false && Boolean(bank?.getToken?.());
+        if (!target) {
+            target = found;
+            onLog(enabled ? '已识别雨课堂跨域考试 iframe，已建立跨源桥接（默认只填不交卷）。' : '已识别雨课堂跨域考试 iframe，请先连接题库并开启答题助手。', 'info');
+        }
+        send(enabled);
+        return true;
+    };
+    window.addEventListener('message', onMessage);
+    timer = window.setInterval(sync, 1500);
+    sync();
+    return {
+        sync,
+        stop() {
+            window.clearInterval(timer);
+            timer = null;
+            reset();
+            window.removeEventListener('message', onMessage);
+        },
+    };
+}
+
+function setupYktExamFrameBridge({ document, window = document?.defaultView, settings, store, bank, answerCache, unsafeWindow, fetchBytes, glyphTable } = {}) {
+    if (!document || !window || window === window.top || !isYktExamOrigin(window.location?.href || '')) return () => {};
+    let activeEpoch = -1;
+    let leaseUntil = 0;
+    let parentOrigin = '';
+    let running = false;
+    let lastFingerprint = '';
+    let controller = null;
+    const adapter = createYuketangAdapter({ document, window, settings, store, bank, answerCache, unsafeWindow, fetchBytes, glyphTable });
+    const quiz = adapter.createQuiz();
+    const stopCurrent = () => {
+        leaseUntil = 0;
+        controller?.abort();
+        controller = null;
+        running = false;
+    };
+    const pageFingerprint = () => {
+        const items = [...document.querySelectorAll('.exam-question, .paper-question, .question-item, .subject-item, .container-problem')];
+        return items.map(el => String(el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60)).filter(Boolean).join('|');
+    };
+    const runOnce = async epoch => {
+        if (running || Date.now() >= leaseUntil || !bank?.getToken?.()) return;
+        const fp = pageFingerprint();
+        if (!fp || fp === lastFingerprint) return;
+        running = true;
+        controller = new AbortController();
+        try {
+            const res = await quiz.run(document, { signal: controller.signal });
+            if (epoch === activeEpoch && Date.now() < leaseUntil && parentOrigin) {
+                lastFingerprint = fp;
+                window.parent.postMessage({
+                    channel: YKT_EXAM_CHANNEL,
+                    type: 'summary',
+                    epoch,
+                    total: Number(res?.total) || 0,
+                    answered: Number(res?.answered) || 0,
+                }, parentOrigin);
+            }
+        } catch (err) {
+            if (err?.name !== 'AbortError' && epoch === activeEpoch && parentOrigin) {
+                window.parent.postMessage({ channel: YKT_EXAM_CHANNEL, type: 'log', epoch, message: '雨课堂跨域试卷处理提示：' + err.message, tone: 'warning' }, parentOrigin);
+            }
+        } finally {
+            running = false;
+            controller = null;
+        }
+    };
+    const onMessage = event => {
+        if (event.source !== window.parent || !isYktParentOrigin(event.origin)) return;
+        const data = event.data;
+        if (!data || typeof data !== 'object' || data.channel !== YKT_EXAM_CHANNEL || data.type !== 'sync') return;
+        if (typeof data.enabled !== 'boolean' || !Number.isSafeInteger(data.epoch)) return;
+        if (!data.enabled || data.epoch !== activeEpoch) {
+            stopCurrent();
+            lastFingerprint = '';
+        }
+        if (!data.enabled) return;
+        activeEpoch = data.epoch;
+        parentOrigin = event.origin;
+        leaseUntil = Date.now() + 4000;
+        void runOnce(activeEpoch);
+    };
+    window.addEventListener('message', onMessage);
+    window.addEventListener('pagehide', stopCurrent);
+    return () => {
+        stopCurrent();
+        window.removeEventListener('message', onMessage);
+        window.removeEventListener('pagehide', stopCurrent);
+    };
 }
 
 function createYuketangAdapter({ document, window = document?.defaultView, settings, store, bank, answerCache, unsafeWindow, attentionGuard, fetchBytes, glyphTable, signal, emit = () => {}, onLog, onQuestionProgress, waitIfPaused } = {}) {
@@ -8587,12 +9246,402 @@ function createYuketangAdapter({ document, window = document?.defaultView, setti
     };
 }
 
-module.exports = { classifyYuketang, yuketangCourseKey, createYuketangAdapter };
+module.exports = {
+    YKT_EXAM_CHANNEL,
+    YKT_EXAM_HOSTS,
+    isYktExamOrigin,
+    isYktParentOrigin,
+    classifyYuketang,
+    yuketangCourseKey,
+    createYktExamHostBridge,
+    setupYktExamFrameBridge,
+    createYuketangAdapter,
+};
+},
+
+"platform/zhihuishu-mastery.js": function (module, exports, require) {
+'use strict';
+
+const { delay, abortError } = require('../core/primitives');
+
+const MASTERY_STORAGE_KEY = 'yixueZhsMasteryStateV1';
+const MASTERY_THRESHOLD = 80;
+const MAX_ATTEMPTS = 3;
+const RECORD_TTL_MS = 12 * 3600 * 1000;
+const TASK_TTL_MS = 30 * 60 * 1000;
+
+function getZhsUserId(cookieStr = '') {
+    try {
+        const part = String(cookieStr || '').split(';').map(item => item.trim()).find(item => item.startsWith('CASLOGC='));
+        if (!part) return '';
+        const parsed = JSON.parse(decodeURIComponent(part.slice('CASLOGC='.length)));
+        if (parsed && typeof parsed === 'object' && parsed.userId !== undefined && parsed.userId !== null) {
+            return String(parsed.userId);
+        }
+    } catch (_) {}
+    return '';
+}
+
+function parsePercent(text) {
+    const m = String(text ?? '').match(/(\d+(?:\.\d+)?)\s*%/);
+    if (!m) return null;
+    const val = Number(m[1]);
+    return Number.isFinite(val) ? val : null;
+}
+
+function isMasteryCenterUrl(href) {
+    try {
+        const url = new URL(href);
+        const host = url.hostname.toLowerCase();
+        if (host === 'studywisdomh5.zhihuishu.com' && /^\/study\/mastery\/?$/i.test(url.pathname)) return true;
+        if (['ai-smart-course-student-pro.zhihuishu.com', 'smartcoursestudent.zhihuishu.com'].includes(host)
+            && /^\/masteryHistory\//i.test(url.pathname)) return true;
+        return false;
+    } catch (_) { return false; }
+}
+
+function isMasteryResultUrl(href) {
+    try {
+        const url = new URL(href);
+        const host = url.hostname.toLowerCase();
+        if (host === 'studywisdomh5.zhihuishu.com' && /^\/pointOfMastery\//i.test(url.pathname)) return true;
+        if (['ai-smart-course-student-pro.zhihuishu.com', 'smartcoursestudent.zhihuishu.com'].includes(host)
+            && /^\/point\//i.test(url.pathname)) return true;
+        return false;
+    } catch (_) { return false; }
+}
+
+function createMasteryReturnTask(href, userId = '', now = Date.now()) {
+    try {
+        const url = new URL(href);
+        const host = url.hostname.toLowerCase();
+        if (host === 'studywisdomh5.zhihuishu.com' && /^\/exam\/?$/i.test(url.pathname)) {
+            const course = url.searchParams.get('recruitAndCourseId') || '';
+            const knowledgeId = url.searchParams.get('knowledgeId') || '';
+            const idStr = url.searchParams.get('idStr') || '';
+            if (!course || !knowledgeId || !idStr) return null;
+            const center = new URL('/study/mastery', url.origin);
+            center.searchParams.set('recruitAndCourseId', course);
+            return { kind: 'wisdom', userId, course, knowledgeId, idStr, returnUrl: center.href, startedAt: now };
+        }
+    } catch (_) {}
+    return null;
+}
+
+function isMasteryPracticeUrl(href, activeTask = null, now = Date.now()) {
+    if (createMasteryReturnTask(href, activeTask?.userId || '', now)) return true;
+    try {
+        const url = new URL(href);
+        const host = url.hostname.toLowerCase();
+        if (host === 'studentexamcomh5.zhihuishu.com' && activeTask && now - activeTask.startedAt <= TASK_TTL_MS) {
+            return /^\/studentReviewTestOrExam/i.test(url.pathname);
+        }
+        return false;
+    } catch (_) { return false; }
+}
+
+function getMasteryReturnUrl(href, task, userId = '', now = Date.now()) {
+    if (!task || typeof task !== 'object' || !task.returnUrl) return null;
+    if (task.userId && userId && task.userId !== userId) return null;
+    if (!Number.isFinite(task.startedAt) || now < task.startedAt || now - task.startedAt > TASK_TTL_MS) return null;
+    try {
+        const current = new URL(href);
+        const target = new URL(task.returnUrl);
+        if (!/^https?:$/.test(target.protocol) || !/(^|\.)zhihuishu\.com$/i.test(target.hostname)) return null;
+        if (task.kind === 'wisdom') {
+            if (current.hostname.toLowerCase() !== 'studywisdomh5.zhihuishu.com') return null;
+            const m = /^\/pointOfMastery\/[^/]+\/[^/]+\/([^/]+)\/([^/]+)\/[^/]+\/?$/i.exec(current.pathname);
+            if (!m) return null;
+            if (decodeURIComponent(m[1]) !== task.knowledgeId || decodeURIComponent(m[2]) !== task.idStr) return null;
+            return target.href;
+        }
+        if (isMasteryResultUrl(href)) return target.href;
+    } catch (_) {}
+    return null;
+}
+
+function getImproveBlocker(settings) {
+    if (settings?.get?.('autoMastery', false) !== true) return '已在设置中关闭「掌握度自动提升」';
+    if (settings?.get?.('assistAnswer', true) === false) return '答题助手已关闭';
+    if (settings?.get?.('autoSubmit', true) !== true) return '自动提交开关未开启';
+    return '';
+}
+
+function loadMasteryState(store, now = Date.now()) {
+    const empty = { active: null, records: {} };
+    try {
+        const raw = store?.read?.(MASTERY_STORAGE_KEY, null);
+        if (!raw || typeof raw !== 'object') return empty;
+        const records = {};
+        if (raw.records && typeof raw.records === 'object') {
+            for (const [k, rec] of Object.entries(raw.records)) {
+                if (rec && typeof rec.count === 'number' && typeof rec.before === 'number' && typeof rec.at === 'number' && now - rec.at <= RECORD_TTL_MS) {
+                    records[k] = rec;
+                }
+            }
+        }
+        const active = raw.active && typeof raw.active === 'object' && Number.isFinite(raw.active.startedAt) && now - raw.active.startedAt <= TASK_TTL_MS
+            ? raw.active
+            : null;
+        return { active, records };
+    } catch (_) {
+        return empty;
+    }
+}
+
+function saveMasteryState(store, state, now = Date.now()) {
+    const cleaned = { active: state?.active || null, records: {} };
+    for (const [k, rec] of Object.entries(state?.records || {})) {
+        if (rec && typeof rec.at === 'number' && now - rec.at <= RECORD_TTL_MS) cleaned.records[k] = rec;
+    }
+    try { store?.write?.(MASTERY_STORAGE_KEY, cleaned); } catch (_) {}
+}
+
+function canImproveCard(records, card, threshold = MASTERY_THRESHOLD) {
+    if (!card || card.exempt || card.mastery === null || card.mastery >= threshold) return false;
+    const rec = records?.[card.key];
+    if (!rec) return true;
+    // 防死循环硬规则：达到最大重试次数，或上轮练习后掌握度毫无增长时立刻停止
+    return rec.count < MAX_ATTEMPTS && card.mastery > rec.before;
+}
+
+function readMasteryCards(document, courseKey = '') {
+    if (!document?.querySelectorAll) return [];
+    const heatmapCards = [...document.querySelectorAll('li.item-box')];
+    if (heatmapCards.length) {
+        const popovers = [...document.querySelectorAll('.mastery-box-custom-popover')];
+        return heatmapCards.map((card, index) => {
+            const name = String(card.textContent || '').replace(/\s+/g, ' ').trim();
+            const pop = popovers[index] || null;
+            const popName = String(pop?.querySelector?.('.name')?.textContent || '').replace(/\s+/g, ' ').trim();
+            const matched = Boolean(pop && (!popName || popName === name));
+            const btn = matched ? pop.querySelector('button') : null;
+            const mastery = matched ? parsePercent(pop.querySelector('.text span, .text')?.textContent || '') : null;
+            return {
+                key: `${courseKey}:${name || index}`,
+                name: name || `知识点 ${index + 1}`,
+                mastery,
+                exempt: card.classList.contains('blue') || !btn,
+                button: btn || null,
+            };
+        });
+    }
+    const genericCards = [...document.querySelectorAll('[class*="knowledge-item"], [class*="mastery-card"], .point-card, [class*="knowledge-point"]')];
+    return genericCards.map((card, index) => {
+        const text = String(card.textContent || '').replace(/\s+/g, ' ').trim();
+        const name = String(card.querySelector('.name, .title, [class*="name"], [class*="title"]')?.textContent || text).replace(/\s+/g, ' ').trim().slice(0, 60);
+        const mastery = parsePercent(text);
+        const btn = card.querySelector('button, a') || card;
+        const id = card.dataset?.id || card.getAttribute('data-knowledge-id') || name || String(index);
+        return {
+            key: `${courseKey}:${id}`,
+            name: name || `知识点 ${index + 1}`,
+            mastery,
+            exempt: card.classList.contains('blue') || card.classList.contains('exempt') || /免考/.test(text),
+            button: btn,
+        };
+    }).filter(card => card.mastery !== null);
+}
+
+function readCurrentQuestionNumber(document) {
+    const el = document?.querySelector?.('.letterSortNum, .ques-num, .current-num');
+    const m = String(el?.textContent || '').match(/\d+/);
+    return m ? Number(m[0]) : null;
+}
+
+function readUnansweredCount(document) {
+    const sheetNodes = [...(document?.querySelectorAll?.('.sheet-box .el-tree-node__children .el-tree-node__content, .answer-card .card-item') || [])];
+    if (!sheetNodes.length) return 0;
+    const markedAnswered = sheetNodes.filter(node => /(?:done|answered|active-done|is-done|finished|completed)/i.test(node.className || ''));
+    if (!markedAnswered.length) return 0;
+    return Math.max(0, sheetNodes.length - markedAnswered.length);
+}
+
+function clickSubmitConfirm(document) {
+    const btns = [...(document?.querySelectorAll?.('.el-message-box__btns .el-button--primary, .el-dialog__footer .el-button--primary, [role="dialog"] button') || [])];
+    const target = btns.find(el => /确定|确认|提交/.test(String(el.textContent || '').trim()));
+    if (target) {
+        try { target.click(); return true; } catch (_) {}
+    }
+    return false;
+}
+
+function createMasteryController({ document, window = document?.defaultView, store, settings, onLog = () => {}, now = Date.now, wait = delay } = {}) {
+    const userId = () => {
+        try { return getZhsUserId(document?.cookie || ''); } catch (_) { return ''; }
+    };
+
+    async function rewindToFirstQuestion(signal) {
+        const cur = readCurrentQuestionNumber(document);
+        if (!cur || cur <= 1) return;
+        const firstNode = [...document.querySelectorAll('.sheet-box .el-tree-node__children .el-tree-node__content')].find(
+            node => String(node.querySelector('.font-sec-style-node')?.textContent || node.textContent || '').trim() === '1',
+        );
+        if (firstNode) {
+            try { firstNode.click(); } catch (_) {}
+            await wait(300, signal);
+            if (readCurrentQuestionNumber(document) === 1) return;
+        }
+        for (let i = 0; i < 60; i++) {
+            if (signal?.aborted) throw abortError();
+            const current = readCurrentQuestionNumber(document);
+            const prev = document.querySelector('.pre-next .pre-topic');
+            if (!current || current <= 1 || !prev || /nopre|disabled/i.test(prev.className || '')) break;
+            prev.click();
+            await wait(250, signal);
+            if (readCurrentQuestionNumber(document) === current) break;
+        }
+    }
+
+    async function triggerLastQuestionSave(signal) {
+        const prev = document.querySelector('.pre-next .pre-topic');
+        if (!prev || /nopre|disabled/i.test(prev.className || '')) return;
+        const before = readCurrentQuestionNumber(document);
+        try { prev.click(); } catch (_) {}
+        await wait(350, signal);
+        if (before !== null && readCurrentQuestionNumber(document) === before) await wait(250, signal);
+    }
+
+    async function trySubmitMastery({ isMastery, accuracy, signal }) {
+        if (!isMastery) return { submitted: false, reason: 'not-mastery' };
+        if (settings?.get?.('autoSubmit', true) !== true) {
+            onLog('自动提交未开启，掌握度练习已填答完成，请核对后手动提交。', 'warning');
+            return { submitted: false, reason: 'auto-submit-off' };
+        }
+        const threshold = Number(settings?.get?.('vgqtlv', 85)) || 80;
+        const effectiveThreshold = Math.min(threshold, 85);
+        if (!Number.isFinite(accuracy) || accuracy < effectiveThreshold) {
+            onLog(`掌握度练习匹配率 ${Number(accuracy || 0).toFixed(1)}% 低于阈值 ${effectiveThreshold}%，暂不自动提交。`, 'warning');
+            return { submitted: false, reason: 'low-accuracy' };
+        }
+        const unanswered = readUnansweredCount(document);
+        if (unanswered > 0) {
+            onLog(`检测到仍有 ${unanswered} 题未作答，暂不自动提交，请核对后手动提交。`, 'warning');
+            return { submitted: false, reason: 'unanswered' };
+        }
+        const submitBtn = document.querySelector('.reviewDone, .header .submit');
+        if (!submitBtn || submitBtn.disabled) {
+            onLog('未找到可点击的掌握度提交按钮，请手动提交。', 'warning');
+            return { submitted: false, reason: 'no-button' };
+        }
+        await triggerLastQuestionSave(signal);
+        const startHref = window.location.href;
+        for (let attempt = 1; attempt <= 3; attempt++) {
+            if (signal?.aborted) throw abortError();
+            submitBtn.click();
+            await wait(600, signal);
+            clickSubmitConfirm(document);
+            onLog(`掌握度练习匹配率达标（${accuracy.toFixed(1)}%），已自动提交（第 ${attempt}/3 次）。`, 'success');
+            if (attempt >= 3) break;
+            await wait(2500, signal);
+            if (window.location.href !== startHref) break;
+            const stillBtn = document.querySelector('.reviewDone, .header .submit');
+            if (!stillBtn || stillBtn.disabled) break;
+        }
+        return { submitted: true, reason: 'submitted' };
+    }
+
+    function pickAndEnterNextCard(courseKey) {
+        const blocker = getImproveBlocker(settings);
+        const cards = readMasteryCards(document, courseKey);
+        const lowCards = cards.filter(card => !card.exempt && card.mastery !== null && card.mastery < MASTERY_THRESHOLD);
+        if (!lowCards.length) {
+            if (cards.length) onLog(`当前页面所有非免考知识点掌握度均已达到 ${MASTERY_THRESHOLD}% 以上。`, 'success');
+            return { entered: false, reason: 'all-passed' };
+        }
+        if (blocker) {
+            onLog(`发现 ${lowCards.length} 个低于 ${MASTERY_THRESHOLD}% 的知识点，自动提升已跳过（${blocker}）。`, 'info');
+            return { entered: false, reason: 'blocked' };
+        }
+        const state = loadMasteryState(store, now());
+        const target = lowCards
+            .filter(card => canImproveCard(state.records, card))
+            .sort((a, b) => (state.records[a.key]?.count || 0) - (state.records[b.key]?.count || 0))[0];
+        if (!target || !target.button) {
+            const names = lowCards.slice(0, 4).map(c => `${c.name}(${c.mastery}%)`).join('、');
+            onLog(`仍有 ${lowCards.length} 个知识点低于 ${MASTERY_THRESHOLD}%（${names}），重复练习无提升已自动停止。`, 'warning');
+            return { entered: false, reason: 'no-gain' };
+        }
+        const prevCount = state.records[target.key]?.count || 0;
+        state.records[target.key] = { count: prevCount + 1, before: target.mastery, at: now() };
+        state.active = {
+            kind: 'smart',
+            userId: userId(),
+            knowledgeId: target.key,
+            name: target.name,
+            returnUrl: window.location.href,
+            startedAt: now(),
+        };
+        saveMasteryState(store, state, now());
+        onLog(`知识点「${target.name}」掌握度 ${target.mastery}% < ${MASTERY_THRESHOLD}%，开始第 ${prevCount + 1}/${MAX_ATTEMPTS} 次自动提升…`, 'info');
+        try { target.button.click(); } catch (_) {}
+        return { entered: true, target };
+    }
+
+    async function handleResultReturn(signal) {
+        const blocker = getImproveBlocker(settings);
+        if (blocker) return false;
+        const state = loadMasteryState(store, now());
+        const returnUrl = getMasteryReturnUrl(window.location.href, state.active, userId(), now());
+        if (!returnUrl) return false;
+        const pct = parsePercent(document.querySelector('.charts-label-rate, [class*="mastery-rate"]')?.textContent || '');
+        state.active = null;
+        saveMasteryState(store, state, now());
+        onLog(`掌握度练习已提交${pct !== null ? `（当前 ${pct}%）` : ''}，3 秒后返回掌握度中心继续…`, 'success');
+        await wait(3000, signal);
+        if (signal?.aborted) return false;
+        window.location.replace(returnUrl);
+        return true;
+    }
+
+    function recordPracticeEntry(href) {
+        const task = createMasteryReturnTask(href, userId(), now());
+        if (!task) return null;
+        if (getImproveBlocker(settings)) return task;
+        const state = loadMasteryState(store, now());
+        state.active = task;
+        saveMasteryState(store, state, now());
+        return task;
+    }
+
+    return {
+        isMasteryCenter: () => isMasteryCenterUrl(window.location.href),
+        isMasteryResult: () => isMasteryResultUrl(window.location.href),
+        isMasteryPractice: () => isMasteryPracticeUrl(window.location.href, loadMasteryState(store, now()).active, now()),
+        recordPracticeEntry,
+        rewindToFirstQuestion,
+        triggerLastQuestionSave,
+        trySubmitMastery,
+        pickAndEnterNextCard,
+        handleResultReturn,
+    };
+}
+
+module.exports = {
+    MASTERY_STORAGE_KEY,
+    MASTERY_THRESHOLD,
+    MAX_ATTEMPTS,
+    getZhsUserId,
+    parsePercent,
+    isMasteryCenterUrl,
+    isMasteryResultUrl,
+    isMasteryPracticeUrl,
+    createMasteryReturnTask,
+    getMasteryReturnUrl,
+    getImproveBlocker,
+    loadMasteryState,
+    saveMasteryState,
+    canImproveCard,
+    readMasteryCards,
+    createMasteryController,
+};
 },
 
 "platform/zhihuishu.js": function (module, exports, require) {
 'use strict';
 const { unwrapWindow } = require('../core/primitives');
+const { zhihuishuCourseKey } = require('../core/course-queue');
+const { createMasteryController } = require('./zhihuishu-mastery');
 
 function classifyZhihuishu(href) {
     let url;
@@ -8603,6 +9652,7 @@ function classifyZhihuishu(href) {
         if (/\/resource\/online\/preview(?:[/?#]|$)/i.test(path)) return 'polymas-preview';
         if (/\/stu\/answer-training|\/practiceQuestions/i.test(path)) return 'work';
         if (/\/tools-hike\/studentStudyResource|\/aidedteaching\/sourceLearning|\/study|\/learn/i.test(path)) return 'study';
+        if (/\/stu-hike\/agent-course-hike\/ai-course-center/i.test(path)) return 'entry';
         return null;
     }
     if (host !== 'zhihuishu.com' && !host.endsWith('.zhihuishu.com')) return null;
@@ -8611,6 +9661,7 @@ function classifyZhihuishu(href) {
     if (/\/(?:ReviewExam|ReviewTestOrExam|studentReviewTestOrExam|stuExamWeb\.html|examloop|exam)(?:[/?#]|$)|\/atHomeworkExam\/stu\/examQ\/examexercise/i.test(path)
         || ['smartcourseexam.zhihuishu.com', 'studentexamcomh5.zhihuishu.com', 'studentexambaseh5.zhihuishu.com'].includes(host)) return 'exam';
     if (host === 'onlineweb.zhihuishu.com' && /\/onlinestuh5(?:[/?#]|$)/.test(path)) return 'entry';
+    if (host === 'wenda.zhihuishu.com' && /\/stu\/courseInfo\/studyResource/i.test(path)) return 'entry';
     if ([
         'studyvideoh5.zhihuishu.com',
         'studyplush5.zhihuishu.com',
@@ -8620,8 +9671,8 @@ function classifyZhihuishu(href) {
         'courseresource.zhihuishu.com',
         'lc.zhihuishu.com',
     ].includes(host)) return 'study';
-    if (/\/(?:learnPage|singleCourse|courseVideo|vod_room|aidedteaching\/sourceLearning|tools-hike\/studentStudyResource|study\/mastery)(?:[/?#]|$)/i.test(path)) return 'study';
-    if (['studywisdomh5.zhihuishu.com', 'wisdom-mooc.zhihuishu.com'].includes(host) && /\/study\/(?:index|mastery)(?:[/?#]|$)/i.test(path)) return 'study';
+    if (/\/(?:learnPage|singleCourse|courseVideo|vod_room|aidedteaching\/sourceLearning|tools-hike\/studentStudyResource|study\/mastery|pointOfMastery|masteryHistory)(?:[/?#]|$)/i.test(path)) return 'study';
+    if (['studywisdomh5.zhihuishu.com', 'wisdom-mooc.zhihuishu.com'].includes(host) && /\/(?:study\/(?:index|mastery)|pointOfMastery\/)/i.test(path)) return 'study';
     return null;
 }
 
@@ -8875,25 +9926,12 @@ function createZhihuishuStudy({ document, window = document.defaultView, setting
             });
         } catch { playing = false; blocked = 'autoplay'; status = 'blocked'; notice('autoplay', '播放器未能开始播放，请手动播放后继续。'); publish(); }
     };
+    const masteryController = createMasteryController({ document, window, store, settings, onLog: log });
     const checkMasteryTask = () => {
         if (settings.get('autoMastery', false) !== true || !store) return false;
-        const cards = [...document.querySelectorAll('[class*="mastery"],[class*="knowledge-point"],.point-card')];
-        for (const card of cards) {
-            const match = String(card.textContent || '').match(/(\d+(?:\.\d+)?)\s*%/);
-            if (!match || Number(match[1]) >= 80) continue;
-            const pointId = card.dataset?.id || card.textContent.trim().slice(0, 40);
-            const task = store.read('zhsMasteryTask', { attempts: {} }) || { attempts: {} };
-            const count = Number(task.attempts?.[pointId] || 0);
-            if (count >= 3) continue;
-            task.returnUrl = window.location.href;
-            task.attempts = { ...(task.attempts || {}), [pointId]: count + 1 };
-            store.write('zhsMasteryTask', task);
-            log(`发现掌握度低于 80%（${match[1]}%）的知识点，准备自动进入练习（第 ${count + 1}/3 次）…`);
-            const link = card.querySelector('a,button') || card;
-            link.click();
-            return true;
-        }
-        return false;
+        const courseKey = zhihuishuCourseKey(window.location?.href || '');
+        const res = masteryController.pickAndEnterNextCard(courseKey);
+        return Boolean(res?.entered);
     };
     const advance = (manual = false) => {
         if (!running || signal?.aborted || (!manual && userPaused)) return false;
@@ -9061,7 +10099,86 @@ function createZhihuishuStudy({ document, window = document.defaultView, setting
     return { start, pause, resume, next: () => advance(true), stop, destroy: stop, snapshot };
 }
 
-module.exports = { classifyZhihuishu, createZhihuishuStudy, setupPolymasPreviewBridge, setMediaPlaybackRate };
+function resolveZhsCourseUrl(item, baseOrigin = 'https://studyvideoh5.zhihuishu.com') {
+    if (!item || typeof item !== 'object') return '';
+    for (const field of ['studyUrl', 'courseUrl', 'jumpUrl', 'learnUrl', 'url', 'href']) {
+        const val = String(item[field] || '').trim();
+        if (/^https?:\/\/[^/]*(?:zhihuishu\.com|polymas\.com)\//i.test(val)) return val;
+    }
+    const secret = String(item.secret || item.recruitAndCourseId || item.secretStr || '').trim();
+    if (secret) {
+        if (item.courseType === 'smart' || item.isSmartCourse || item.smartCourse) {
+            return `https://smartcoursestudent.zhihuishu.com/learnPage?recruitAndCourseId=${encodeURIComponent(secret)}`;
+        }
+        return `${baseOrigin}/stuStudy?recruitAndCourseId=${encodeURIComponent(secret)}`;
+    }
+    const courseId = String(item.courseId || item.id || '').trim();
+    if (courseId && /^\d+$/.test(courseId)) {
+        return `https://wenda.zhihuishu.com/stu/courseInfo/studyResource?courseId=${encodeURIComponent(courseId)}`;
+    }
+    return '';
+}
+
+function parseZhihuishuLobbyCourses({ document, window = document?.defaultView } = {}) {
+    if (!document) return [];
+    const results = [];
+    const seen = new Set();
+    const pushCourse = (url, rawName, progress) => {
+        if (!url) return;
+        let normalizedUrl = '';
+        try {
+            const parsed = new URL(url, window?.location?.href || 'https://onlineweb.zhihuishu.com');
+            if (!/^https?:$/.test(parsed.protocol) || !/(?:^|\.)(?:zhihuishu\.com|polymas\.com)$/i.test(parsed.hostname)) return;
+            normalizedUrl = parsed.href;
+        } catch (_) { return; }
+        const pct = Number(progress);
+        if (Number.isFinite(pct) && pct >= 100) return;
+        const key = zhihuishuCourseKey(normalizedUrl);
+        if (!key || seen.has(key)) return;
+        seen.add(key);
+        const name = String(rawName || '').replace(/\s+/g, ' ').trim().slice(0, 80) || '智慧树课程';
+        results.push({ key, name, url: normalizedUrl });
+    };
+
+    // 通道 1：读取大厅 Vue 组件实例中的结构化课程列表
+    try {
+        const nodes = document.querySelectorAll('div, section, main, ul');
+        let visited = 0;
+        for (const el of nodes) {
+            if (++visited > 400) break;
+            const rawEl = unwrapWindow(el);
+            const vm = rawEl?.__vue__ || rawEl?.__vueParentComponent?.proxy;
+            if (!vm || typeof vm !== 'object') continue;
+            for (const prop of ['courseList', 'shareCourseList', 'smartCourseList', 'flipCourseList', 'studyCourseList', 'list', 'records']) {
+                const arr = vm[prop];
+                if (!Array.isArray(arr) || !arr.length || arr.length > 200) continue;
+                for (const item of arr) {
+                    if (!item || typeof item !== 'object') continue;
+                    const name = item.courseName || item.name || item.title || item.recruitName || '';
+                    const url = resolveZhsCourseUrl(item);
+                    const pct = item.progress ?? item.studyProgress ?? item.learnProgress ?? item.finishRate;
+                    if (name && url) pushCourse(url, name, pct);
+                }
+            }
+        }
+    } catch (_) {}
+
+    // 通道 2：DOM 课程卡片与直达学习链接兜底
+    try {
+        const links = document.querySelectorAll('a[href*="studyvideoh5"], a[href*="studyplush5"], a[href*="smartcoursestudent"], a[href*="studywisdomh5"], a[href*="fusioncourseh5"], a[href*="sourceLearning"], a[href*="studentStudyResource"], a[href*="recruitAndCourseId="]');
+        for (const a of links) {
+            const card = a.closest('.course-item, .myCourse, [class*="course-card"], li') || a;
+            const cardText = String(card.textContent || '');
+            if (/(?:100(?:\.0+)?%|已完成|已结课)/.test(cardText)) continue;
+            const titleNode = card.querySelector('.courseName, .course-name, .name, .title, h3, h4') || a;
+            pushCourse(a.getAttribute('href') || a.href, titleNode.textContent, NaN);
+        }
+    } catch (_) {}
+
+    return results;
+}
+
+module.exports = { classifyZhihuishu, createZhihuishuStudy, setupPolymasPreviewBridge, setMediaPlaybackRate, parseZhihuishuLobbyCourses };
 },
 
 "questions/collection-answer.js": function (module, exports, require) {
@@ -9813,6 +10930,31 @@ function normalizeText(value) {
     return stripOptionLabel(value).toLowerCase().replace(/[\s\u200b-\u200d\ufeff]/g, '').replace(/[。?？!！:：;；，,]+$/g, '');
 }
 
+function normalizeSignedText(value) {
+    return stripOptionLabel(value)
+        .replace(/[\u2212\uFF0D\u2013\u2014\uFE63]/g, '-')
+        .replace(/[\uFF0B\uFE62]/g, '+')
+        .replace(/[\s\u200b-\u200d\ufeff]/g, '')
+        .replace(/[。?？!！:：;；，,]+$/g, '')
+        .toLowerCase();
+}
+
+function narrowCandidates(answer, candidates, options) {
+    if (!Array.isArray(candidates) || candidates.length <= 1) return candidates || [];
+    const normalizers = [
+        text => normalizeSignedText(text),
+        text => stripOptionLabel(text).replace(/[\s\u200b-\u200d\ufeff]/g, '').toLowerCase(),
+        text => stripOptionLabel(text).replace(/[\s\u200b-\u200d\ufeff]/g, ''),
+    ];
+    for (const normalize of normalizers) {
+        const target = normalize(answer);
+        if (!target) continue;
+        const strict = candidates.filter(index => normalize(options[index]) === target);
+        if (strict.length > 0 && strict.length < candidates.length) return strict;
+    }
+    return candidates;
+}
+
 function normalizePresentation(value) {
     let text = String(value ?? '');
     if (text.includes('<')) {
@@ -9827,7 +10969,7 @@ function normalizePresentation(value) {
     });
     // Only equivalent separators between Chinese prose are relaxed. Keep numeric
     // commas, decimal points, Latin expressions and mathematical operators intact.
-    return normalizeText(text).replace(/(\p{Script=Han})[,;:、。]+(?=\p{Script=Han})/gu, '$1,');
+    return normalizeSignedText(text).replace(/(\p{Script=Han})[,;:、。]+(?=\p{Script=Han})/gu, '$1,');
 }
 
 function splitAnswer(value, { allowSingleHash = true } = {}) {
@@ -9981,6 +11123,7 @@ function matchAnswer(question, answer, { answerFormat = 'text' } = {}) {
         return { matched: true, indices, values: [] };
     }
     const keys = options.map(normalizeText);
+    const signedKeys = options.map(normalizeSignedText);
     const presentationKeys = options.map(normalizePresentation);
     const judge = type === 'judge' || Boolean(booleanOptions);
     const optionMatches = part => {
@@ -9988,9 +11131,13 @@ function matchAnswer(question, answer, { answerFormat = 'text' } = {}) {
         if (truth !== null) return options.flatMap((option, index) => booleanValue(option) === truth ? [index] : []);
         const key = normalizeText(part);
         const exact = keys.flatMap((value, index) => value === key ? [index] : []);
-        if (exact.length) return exact;
+        if (exact.length) return narrowCandidates(part, exact, options);
+        const signed = normalizeSignedText(part);
+        const signedMatches = signed ? signedKeys.flatMap((value, index) => value === signed ? [index] : []) : [];
+        if (signedMatches.length) return narrowCandidates(part, signedMatches, options);
         const presentation = normalizePresentation(part);
-        return presentation ? presentationKeys.flatMap((value, index) => value === presentation ? [index] : []) : [];
+        const presMatches = presentation ? presentationKeys.flatMap((value, index) => value === presentation ? [index] : []) : [];
+        return narrowCandidates(part, presMatches, options);
     };
     // A complete option can itself contain '#', commas or letter sequences.
     // Resolve the whole body before interpreting it as several answer parts.
@@ -10023,7 +11170,7 @@ function matchAnswer(question, answer, { answerFormat = 'text' } = {}) {
 }
 
 module.exports = {
-    matchAnswer, normalizeText, normalizeType, splitAnswer, splitFillAnswer, stripOptionLabel,
+    matchAnswer, normalizeText, normalizeSignedText, narrowCandidates, normalizeType, splitAnswer, splitFillAnswer, stripOptionLabel,
     booleanValue, isBooleanChoice, normalizeBooleanOptions,
     isEditorNoiseText, dedupeDirtyJudgeOptions, cleanScrapedOptions, extractSubTypeLabel, formatQueryTitle,
 };
@@ -12723,17 +13870,23 @@ module.exports = [
     ".yx-choice .yx-button { flex:0 0 auto; min-width:145px; }",
     ".yx-choice small { color:#7c8797; font-size:11px; line-height:1.7; }",
     ".yx-course-sheet .yx-form-input { display:block; width:100%; margin:12px 0; }",
-    ".yx-oauth-box { padding:14px 16px; border:1px solid #d7e6ff; border-radius:15px; background:#f5f9ff; }",
+    ".yx-oauth-box { padding:16px; border:1px solid #d7e6ff; border-radius:16px; background:#f5f9ff; }",
     ".yx-oauth-head { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }",
-    ".yx-oauth-copy { margin:0 0 10px; font-size:12px; color:#4f627d; line-height:1.65; }",
+    ".yx-oauth-copy { margin:0 0 12px; font-size:12px; color:#4f627d; line-height:1.65; }",
     ".yx-oauth-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }",
-    ".yx-oauth-status { margin-top:12px; padding-top:10px; border-top:1px dashed #cddff9; font-size:12px; color:#334e6f; display:grid; gap:8px; }",
+    ".yx-oauth-status { margin-top:12px; padding:12px 14px; border-radius:12px; background:#fff; border:1px solid #dce8fa; font-size:12px; color:#334e6f; display:grid; gap:8px; }",
     ".yx-oauth-status[hidden], .yx-oauth-code-row[hidden], .yx-button[hidden] { display:none; }",
     ".yx-oauth-code-row { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }",
-    ".yx-oauth-code { display:inline-flex; align-items:center; padding:4px 10px; border-radius:8px; background:#fff; border:1px solid #bdd7ff; color:#0b57d0; font:700 15px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace; letter-spacing:1.2px; }",
-    ".yx-oauth-link { color:#006fe8; font-size:12px; font-weight:600; text-decoration:underline; }",
+    ".yx-oauth-code { display:inline-flex; align-items:center; padding:4px 10px; border-radius:8px; background:#f4f8ff; border:1px solid #bdd7ff; color:#0b57d0; font:700 16px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace; letter-spacing:1.4px; user-select:text; }",
+    ".yx-oauth-timer { display:inline-flex; align-items:center; margin-left:auto; padding:3px 9px; border-radius:999px; background:#eaf2ff; color:#1d5fd6; font:600 11.5px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace; font-variant-numeric:tabular-nums; }",
+    ".yx-oauth-copy-code { border:1px solid #d4e3fa; background:#fff; color:#0b57d0; border-radius:7px; padding:3px 8px; font:inherit; font-size:11.5px; cursor:pointer; }",
+    ".yx-oauth-copy-code:hover { background:#edf4ff; }",
+    ".yx-oauth-link { color:#006fe8; font-size:12px; font-weight:600; text-decoration:none; }",
+    ".yx-oauth-link:hover { text-decoration:underline; }",
     ".yx-oauth-divider { display:flex; align-items:center; gap:10px; margin:16px 0 4px; color:#8b95a5; font-size:11px; }",
     ".yx-oauth-divider::before, .yx-oauth-divider::after { content:\"\"; flex:1; height:1px; background:#e8ecf2; }",
+    ".yx-button.yx-danger-text { background:transparent; border-color:transparent; color:#cf2c3a; margin-left:auto; }",
+    ".yx-button.yx-danger-text:hover { background:#fff1f2; border-color:#fecdd3; }",
     ".yx-error { color:#b73e47; font-size:12px; min-height:20px; margin:0 0 10px; }",
     ".yx-course-sheet button:focus-visible, .yx-course-sheet a:focus-visible { outline:3px solid #83b7ff; outline-offset:3px; }",
     "@media(max-width:640px) { .yx-modal-layer { padding:14px; } .yx-course-sheet { padding:21px; border-radius:23px; max-height:calc(100dvh - 28px); } .yx-course-sheet h2 { font-size:18px; } .yx-course-mark { width:36px; height:36px; font-size:21px; border-radius:11px; } .yx-course-heading { gap:10px; margin-bottom:19px; } .yx-account-grid { grid-template-columns:1fr; gap:11px; } .yx-account-field { padding:13px; } .yx-action-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .yx-entry-footer { align-items:flex-start; gap:12px; } .yx-choice { padding:12px; } .yx-choice .yx-button { min-width:130px; font-size:12px; } .yx-oauth-actions .yx-button { width:100%; } }",
@@ -12896,12 +14049,20 @@ const createModalHost = require('./modal');
 const createEntry = require('./entry');
 const createDashboard = require('./dashboard');
 const { createQuestionPanel } = require('./question-panel');
+const { createMiniDock } = require('./mini-dock');
 
-function createUi({ document, window, bank, access, settings, updates, answerCache, logoUrl = require('./logo'), onTokenSaved, openTab }) {
+function createUi({ document, window, bank, access, settings, store, updates, answerCache, logoUrl = require('./logo'), onTokenSaved, openTab }) {
     const host = element(document, 'div', { id: 'yixue-ui-root' });
+    host.style.cssText = 'all:initial!important;display:block!important;position:static!important;opacity:1!important;visibility:visible!important;transform:none!important;filter:none!important;';
     // 使用 Open Shadow DOM 彻底隔离脚本 UI 样式与宿主页面 CSS 冲突
     const shadow = typeof host.attachShadow === 'function' ? host.attachShadow({ mode: 'open' }) : host;
-    const style = element(document, 'style', { 'data-yixue-ui-style': '', text: [dialogCss, dashboardCss, questionCss].join('\n') });
+    const shadowResetCss = [
+        ':host{all:initial!important;display:block!important;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;color:#1d1d1f;letter-spacing:0;text-align:left;-webkit-text-size-adjust:100%}',
+        '.yixue-shadow-stage{pointer-events:none}',
+        '.yixue-shadow-stage>*{pointer-events:auto}',
+        '.yixue-shadow-stage button,.yixue-shadow-stage input,.yixue-shadow-stage select,.yixue-shadow-stage textarea{font:inherit}',
+    ].join('\n');
+    const style = element(document, 'style', { 'data-yixue-ui-style': '', text: [shadowResetCss, dialogCss, dashboardCss, questionCss].join('\n') });
     const root = element(document, 'div', { className: 'yixue-shadow-stage' });
     shadow.append(style, root);
     (document.body || document.documentElement).append(host);
@@ -12912,7 +14073,6 @@ function createUi({ document, window, bank, access, settings, updates, answerCac
     let accessFlight = null;
     let disposed = false;
     let miniDock = null;
-    let miniDockAction = null;
 
     const openExternalTab = url => {
         if (typeof openTab === 'function') return openTab(url);
@@ -12930,26 +14090,30 @@ function createUi({ document, window, bank, access, settings, updates, answerCac
     const connect = () => (typeof bank.authorizeWithOAuth === 'function'
         ? requestApiToken({ autoStartOAuth: true })
         : openExternalTab(bank.website?.() || 'https://tk.sanzwk.com'));
-    const context = { document, window, root, host, bank, access, settings, updates, answerCache, logoUrl, modal, connect, saveToken: value => saved(value, true) };
 
-    function ensureMiniDock(label, onClick) {
-        miniDockAction = onClick;
+    function ensureMiniDock(labelOrOpts, onClick) {
+        if (disposed) return null;
         if (!miniDock) {
-            miniDock = button(document, '', () => miniDockAction?.(), {
-                id: 'yixue-mini-dock',
-                className: 'yixue-mini-dock',
-                'aria-label': label || '打开易学助手',
-                title: label || '打开易学助手',
-            });
-            miniDock.append(brand(document, logoUrl, 'yixue-mini-dock-icon'), element(document, 'span', { className: 'yixue-mini-dock-dot', 'aria-hidden': 'true' }));
-            root.append(miniDock);
+            miniDock = createMiniDock({ document, window, root, logoUrl, settings, store });
         }
-        miniDock.hidden = false;
-        return miniDock;
+        const opts = typeof labelOrOpts === 'object' && labelOrOpts !== null
+            ? labelOrOpts
+            : { label: labelOrOpts || '打开易学助手', onExpand: onClick };
+        return miniDock.show(opts);
     }
     function hideMiniDock() {
-        if (miniDock) miniDock.hidden = true;
+        miniDock?.hide();
     }
+    function setMiniDockStatus(nextStatus) {
+        miniDock?.setStatus(nextStatus);
+    }
+    const context = {
+        document, window, root, host, bank, access, settings, store, updates, answerCache, logoUrl, modal, connect,
+        saveToken: value => saved(value, true),
+        showMiniDock: ensureMiniDock,
+        hideMiniDock,
+        setMiniDockStatus,
+    };
 
     function track(surface) {
         surfaces.add(surface);
@@ -12961,6 +14125,13 @@ function createUi({ document, window, bank, access, settings, updates, answerCac
         return surface;
     }
 
+    function formatCountdown(seconds) {
+        const s = Math.max(0, Math.floor(Number(seconds) || 0));
+        const mm = String(Math.floor(s / 60)).padStart(2, '0');
+        const ss = String(s % 60).padStart(2, '0');
+        return `剩余 ${mm}:${ss}`;
+    }
+
     function requestApiToken({ autoStartOAuth = false } = {}) {
         if (disposed) return Promise.resolve('');
         if (tokenFlight) return tokenFlight;
@@ -12968,6 +14139,7 @@ function createUi({ document, window, bank, access, settings, updates, answerCac
             let oauthController = null;
             let unsubExternal = null;
             const initialToken = bank.getToken();
+            const defaultWeb = bank.website?.() || 'https://tk.sanzwk.com';
             const dialog = modal.open({
                 id: 'yixue-token-dialog',
                 title: '连接题库',
@@ -12976,6 +14148,7 @@ function createUi({ document, window, bank, access, settings, updates, answerCac
                 onClose: value => {
                     oauthController?.abort();
                     oauthController = null;
+                    bank.cancelOAuth?.();
                     unsubExternal?.();
                     unsubExternal = null;
                     tokenFlight = null;
@@ -12986,27 +14159,41 @@ function createUi({ document, window, bank, access, settings, updates, answerCac
             const oauthStatus = element(document, 'div', { className: 'yx-oauth-status', hidden: true, role: 'status', 'aria-live': 'polite' });
             const oauthText = element(document, 'div', { text: '' });
             const oauthCode = element(document, 'span', { className: 'yx-oauth-code', text: '' });
-            const oauthLink = element(document, 'a', { className: 'yx-oauth-link', href: bank.website?.() || 'https://tk.sanzwk.com', target: '_blank', rel: 'noopener noreferrer', text: '重新打开授权页' });
+            const oauthTimer = element(document, 'span', { className: 'yx-oauth-timer', text: '' });
+            const copyCodeBtn = button(document, '复制短码', () => {
+                const codeText = oauthCode.textContent || '';
+                if (!codeText) return;
+                try {
+                    window.navigator?.clipboard?.writeText?.(codeText);
+                    copyCodeBtn.textContent = '已复制';
+                    window.setTimeout(() => { copyCodeBtn.textContent = '复制短码'; }, 1200);
+                } catch (_) {}
+            }, { className: 'yx-oauth-copy-code' });
+            const oauthLink = element(document, 'a', { className: 'yx-oauth-link', href: defaultWeb, target: '_blank', rel: 'noopener noreferrer', text: '重新打开授权页 (tk.sanzwk.com)' });
             const oauthCodeRow = element(document, 'div', { className: 'yx-oauth-code-row', hidden: true }, [
                 element(document, 'span', { text: '授权码：' }),
                 oauthCode,
-                oauthLink,
+                copyCodeBtn,
+                oauthTimer,
             ]);
-            oauthStatus.append(oauthText, oauthCodeRow);
+            const oauthLinkRow = element(document, 'div', { className: 'yx-oauth-code-row', hidden: true }, [oauthLink]);
+            oauthStatus.append(oauthCodeRow, oauthLinkRow, oauthText);
 
             const error = element(document, 'p', { className: 'yx-error', role: 'status' });
             const cancelOAuthBtn = button(document, '取消等待', () => {
                 oauthController?.abort();
                 oauthController = null;
+                bank.cancelOAuth?.();
                 oauthBtn.disabled = false;
                 oauthBtn.textContent = '一键授权获取 Token';
                 cancelOAuthBtn.hidden = true;
+                oauthTimer.textContent = '';
                 oauthText.textContent = '已取消本次等待，可重新点击一键授权或直接手动粘贴 Token。';
             }, { className: 'yx-button yx-quiet', hidden: true });
 
             const startOAuth = async () => {
                 if (typeof bank.authorizeWithOAuth !== 'function') {
-                    openExternalTab(bank.website?.() || 'https://tk.sanzwk.com');
+                    openExternalTab(defaultWeb);
                     return;
                 }
                 if (oauthController) return;
@@ -13017,6 +14204,7 @@ function createUi({ document, window, bank, access, settings, updates, answerCac
                 oauthBtn.textContent = '正在申请授权…';
                 oauthStatus.hidden = false;
                 oauthCodeRow.hidden = true;
+                oauthLinkRow.hidden = true;
                 cancelOAuthBtn.hidden = false;
                 oauthText.textContent = '正在向题库请求一次性授权码…';
                 try {
@@ -13028,15 +14216,23 @@ function createUi({ document, window, bank, access, settings, updates, answerCac
                             if (dialog.closed || currentController.signal.aborted) return;
                             oauthBtn.textContent = '等待授权确认中…';
                             oauthCode.textContent = code;
+                            oauthTimer.textContent = formatCountdown(expiresIn);
                             oauthLink.href = authorizeUrl;
+                            try { oauthLink.textContent = `重新打开授权页 (${new URL(authorizeUrl).hostname})`; } catch (_) {}
                             oauthCodeRow.hidden = false;
-                            oauthText.textContent = `已打开授权页，请完成注册/登录并点击「确认授权」（约 ${Math.ceil(expiresIn / 60)} 分钟内有效），完成后将自动同步…`;
+                            oauthLinkRow.hidden = false;
+                            oauthText.textContent = '已打开授权页，请完成登录并点击「确认授权」，完成后自动同步。';
+                        },
+                        onTick: remainingSeconds => {
+                            if (dialog.closed || currentController.signal.aborted) return;
+                            oauthTimer.textContent = formatCountdown(remainingSeconds);
                         },
                         onStatus: info => {
                             if (dialog.closed || currentController.signal.aborted) return;
                             if (info?.status === 'pending' && Number.isFinite(info.remainingSeconds)) {
-                                oauthText.textContent = `正在等待你在授权页点击「确认授权」…（剩余约 ${info.remainingSeconds} 秒）`;
+                                oauthTimer.textContent = formatCountdown(info.remainingSeconds);
                             } else if (info?.status === 'approved') {
+                                oauthTimer.textContent = '已确认';
                                 oauthText.textContent = '授权成功，正在同步账户额度…';
                             }
                         },
@@ -13050,6 +14246,7 @@ function createUi({ document, window, bank, access, settings, updates, answerCac
                     oauthBtn.disabled = false;
                     oauthBtn.textContent = '重新一键授权';
                     cancelOAuthBtn.hidden = true;
+                    oauthTimer.textContent = '';
                     if (oauthCodeRow.hidden) oauthStatus.hidden = true;
                     else oauthText.textContent = '本次授权未完成，请点击上方按钮重新授权或手动粘贴 Token。';
                     error.textContent = failure?.message || '一键授权失败，请重试或手动粘贴 Token。';
@@ -13071,12 +14268,24 @@ function createUi({ document, window, bank, access, settings, updates, answerCac
                 try {
                     oauthController?.abort();
                     oauthController = null;
+                    bank.cancelOAuth?.();
                     const token = await saved(input.value);
                     if (!dialog.closed) dialog.close(token);
                 }
                 catch (failure) { error.textContent = failure?.message || 'Token 保存失败'; }
                 finally { save.disabled = false; }
             }, { className: 'yx-button' });
+            const unbind = initialToken && typeof bank.clearToken === 'function'
+                ? button(document, '解绑当前账号', () => {
+                    oauthController?.abort();
+                    oauthController = null;
+                    bank.cancelOAuth?.();
+                    bank.clearToken({ reason: 'manual' });
+                    input.value = '';
+                    unbind.hidden = true;
+                    error.textContent = '已解绑当前题库账号，可重新一键授权或粘贴新 Token。';
+                }, { id: 'yixue-unbind-token', className: 'yx-button yx-danger-text' })
+                : null;
 
             if (typeof bank.onBalanceChange === 'function') {
                 unsubExternal = bank.onBalanceChange(() => {
@@ -13092,7 +14301,7 @@ function createUi({ document, window, bank, access, settings, updates, answerCac
                 divider,
                 input,
                 error,
-                element(document, 'div', { className: 'yx-input-row' }, [save, button(document, '取消', () => dialog.close(), { className: 'yx-button yx-quiet' })]),
+                element(document, 'div', { className: 'yx-input-row' }, [save, button(document, '取消', () => dialog.close(), { className: 'yx-button yx-quiet' }), unbind].filter(Boolean)),
             );
             input.addEventListener('keydown', event => { if (event.key === 'Enter' && !save.disabled) save.click(); });
             window.queueMicrotask(() => {
@@ -13154,6 +14363,7 @@ function createUi({ document, window, bank, access, settings, updates, answerCac
         requestApiToken, requestCourseAccess,
         showMiniDock: ensureMiniDock,
         hideMiniDock,
+        setMiniDockStatus,
         showEntry: function openEntry(callbacks) {
             if (disposed) return null;
             hideMiniDock();
@@ -13170,6 +14380,8 @@ function createUi({ document, window, bank, access, settings, updates, answerCac
             if (disposed) return;
             disposed = true;
             closeSurfaces();
+            miniDock?.destroy();
+            miniDock = null;
             modal.destroy();
             window.removeEventListener('yixue-course-ui-suppressed', closeSurfaces);
             host.remove();
@@ -13236,6 +14448,371 @@ function createMembershipView(document, { aiControl = null } = {}) {
     };
 }
 module.exports = createMembershipView;
+},
+
+"ui/mini-dock.js": function (module, exports, require) {
+'use strict';
+
+const { element, button, brand } = require('./dom');
+
+const MINI_SIZE = 56;
+const EDGE_MARGIN = 10;
+const DRAG_THRESHOLD = 5;
+const HOVER_OPEN_MS = 180;
+const HOVER_CLOSE_MS = 180;
+const LONG_PRESS_MS = 550;
+const POPOVER_WIDTH = 244;
+const POPOVER_HEIGHT = 178;
+const POPOVER_GAP = 12;
+const STORAGE_KEY = 'yixueMiniDockPos';
+
+function clampMiniPosition(point, viewport, size = MINI_SIZE, margin = EDGE_MARGIN) {
+    const width = Math.max(size + margin * 2, Number(viewport?.width) || 1280);
+    const height = Math.max(size + margin * 2, Number(viewport?.height) || 800);
+    const maxX = Math.max(margin, width - size - margin);
+    const maxY = Math.max(margin, height - size - margin);
+    const x = Math.min(maxX, Math.max(margin, Number(point?.x) || maxX));
+    const y = Math.min(maxY, Math.max(margin, Number(point?.y) || maxY));
+    return { x: Math.round(x), y: Math.round(y) };
+}
+
+function dockMiniPosition(point, viewport, savedEdge = '', size = MINI_SIZE, margin = EDGE_MARGIN) {
+    const width = Math.max(size + margin * 2, Number(viewport?.width) || 1280);
+    const height = Math.max(size + margin * 2, Number(viewport?.height) || 800);
+    const clamped = clampMiniPosition(point, { width, height }, size, margin);
+    const maxX = Math.max(margin, width - size - margin);
+    const maxY = Math.max(margin, height - size - margin);
+    const distances = [
+        ['left', clamped.x - margin],
+        ['right', maxX - clamped.x],
+        ['top', clamped.y - margin],
+        ['bottom', maxY - clamped.y],
+    ];
+    let edge = ['left', 'right', 'top', 'bottom'].includes(savedEdge) ? savedEdge : '';
+    if (!edge) {
+        distances.sort((a, b) => a[1] - b[1]);
+        edge = distances[0][0];
+    }
+    if (edge === 'left') return { x: margin, y: clamped.y, edge };
+    if (edge === 'right') return { x: maxX, y: clamped.y, edge };
+    if (edge === 'top') return { x: clamped.x, y: margin, edge };
+    return { x: clamped.x, y: maxY, edge: 'bottom' };
+}
+
+function computePopoverPosition(dockPos, viewport, popSize = { width: POPOVER_WIDTH, height: POPOVER_HEIGHT }, size = MINI_SIZE) {
+    const vw = Math.max(320, Number(viewport?.width) || 1280);
+    const vh = Math.max(320, Number(viewport?.height) || 800);
+    const pw = Math.min(popSize.width || POPOVER_WIDTH, vw - 16);
+    const ph = popSize.height || POPOVER_HEIGHT;
+    let left;
+    let top;
+    if (dockPos.edge === 'left') {
+        left = dockPos.x + size + POPOVER_GAP;
+        top = dockPos.y + size / 2 - ph / 2;
+    } else if (dockPos.edge === 'top') {
+        left = dockPos.x + size / 2 - pw / 2;
+        top = dockPos.y + size + POPOVER_GAP;
+    } else if (dockPos.edge === 'bottom') {
+        left = dockPos.x + size / 2 - pw / 2;
+        top = dockPos.y - ph - POPOVER_GAP;
+    } else {
+        left = dockPos.x - pw - POPOVER_GAP;
+        top = dockPos.y + size / 2 - ph / 2;
+    }
+    left = Math.round(Math.min(Math.max(8, left), Math.max(8, vw - pw - 8)));
+    top = Math.round(Math.min(Math.max(8, top), Math.max(8, vh - ph - 8)));
+    return { left, top };
+}
+
+function createMiniDock({ document, window, root, logoUrl, settings, store }) {
+    let visible = false;
+    let destroyed = false;
+    let onExpand = null;
+    let onAssistChange = null;
+    let status = 'idle';
+    let drag = null;
+    let openTimer = null;
+    let closeTimer = null;
+    let touchTimer = null;
+    let popoverOpen = false;
+
+    const readViewport = () => ({ width: window.innerWidth || 1280, height: window.innerHeight || 800 });
+    const readSavedPos = () => {
+        try {
+            const raw = store?.read?.(STORAGE_KEY, null);
+            if (raw && typeof raw === 'object' && Number.isFinite(raw.x) && Number.isFinite(raw.y)) {
+                return dockMiniPosition(raw, readViewport(), raw.edge || '');
+            }
+        } catch (_) {}
+        const vp = readViewport();
+        return dockMiniPosition({ x: vp.width - MINI_SIZE - EDGE_MARGIN, y: vp.height - MINI_SIZE - 28 }, vp, 'right');
+    };
+    const savePos = pos => {
+        try { store?.write?.(STORAGE_KEY, { x: pos.x, y: pos.y, edge: pos.edge }); } catch (_) {}
+    };
+
+    let position = readSavedPos();
+
+    const dot = element(document, 'span', { className: 'yixue-mini-dock-dot', 'aria-hidden': 'true' });
+    const dockBtn = button(document, '', () => {}, {
+        id: 'yixue-mini-dock',
+        className: 'yixue-mini-dock',
+        'aria-label': '打开易学助手',
+        title: '点击展开，拖动可吸附四边',
+        hidden: true,
+    });
+    dockBtn.append(brand(document, logoUrl, 'yixue-mini-dock-icon'), dot);
+
+    const popover = element(document, 'div', {
+        id: 'yixue-mini-popover',
+        className: 'yixue-mini-popover',
+        role: 'region',
+        'aria-label': '易学助手快捷控制',
+        hidden: true,
+    });
+
+    const makeTile = (kind, label, iconGlyph) => {
+        const stateText = element(document, 'span', { className: 'yixue-assist-state', text: '已开启' });
+        const statusRow = element(document, 'span', { className: 'yixue-assist-status' }, [
+            element(document, 'span', { className: 'yixue-assist-dot', 'aria-hidden': 'true' }),
+            stateText,
+        ]);
+        const icon = element(document, 'span', { className: 'yixue-assist-icon', text: iconGlyph, 'aria-hidden': 'true' });
+        const title = element(document, 'span', { className: 'yixue-assist-label', text: label });
+        const tile = button(document, '', () => {
+            const key = kind === 'video' ? 'assistVideo' : 'assistAnswer';
+            const next = !(settings?.get?.(key, true) === true);
+            try { settings?.set?.(key, next); } catch (_) {}
+            syncAssist();
+            try { onAssistChange?.(kind, next); } catch (_) {}
+        }, {
+            className: `yixue-assist-tile is-${kind}`,
+            role: 'switch',
+            'aria-checked': 'true',
+            'data-assist-kind': kind,
+        });
+        tile.append(icon, title, statusRow);
+        return { tile, stateText };
+    };
+
+    const videoTile = makeTile('video', '刷课助手', '▶');
+    const answerTile = makeTile('answer', '答题助手', '✓');
+    const expandBtn = button(document, '展开完整面板', () => {
+        closePopover();
+        onExpand?.();
+    }, { className: 'yixue-mini-expand' });
+
+    const header = element(document, 'div', { className: 'yixue-mini-pop-head' }, [
+        brand(document, logoUrl, 'yixue-mini-pop-logo'),
+        element(document, 'strong', { text: '易学助手 · 快捷控制' }),
+    ]);
+    const grid = element(document, 'div', { className: 'yixue-assist-grid' }, [videoTile.tile, answerTile.tile]);
+    popover.append(header, grid, expandBtn);
+
+    function syncAssist() {
+        const videoOn = settings?.get?.('assistVideo', true) !== false;
+        const answerOn = settings?.get?.('assistAnswer', true) !== false;
+        videoTile.tile.setAttribute('aria-checked', String(videoOn));
+        videoTile.tile.classList.toggle('is-active', videoOn);
+        videoTile.stateText.textContent = videoOn ? (status === 'running' ? '运行中' : '已开启') : '已关闭';
+        answerTile.tile.setAttribute('aria-checked', String(answerOn));
+        answerTile.tile.classList.toggle('is-active', answerOn);
+        answerTile.stateText.textContent = answerOn ? '已开启' : '已关闭';
+        dockBtn.dataset.status = status === 'attention' ? 'attention' : (!videoOn && !answerOn ? 'paused' : status);
+    }
+
+    function applyDockPosition(pos) {
+        position = pos;
+        dockBtn.style.left = `${pos.x}px`;
+        dockBtn.style.top = `${pos.y}px`;
+        dockBtn.style.right = 'auto';
+        dockBtn.style.bottom = 'auto';
+        dockBtn.dataset.edge = pos.edge || 'right';
+        if (popoverOpen) positionPopover();
+    }
+
+    function positionPopover() {
+        const rect = popover.getBoundingClientRect();
+        const coords = computePopoverPosition(position, readViewport(), {
+            width: rect.width || POPOVER_WIDTH,
+            height: rect.height || POPOVER_HEIGHT,
+        });
+        popover.style.left = `${coords.left}px`;
+        popover.style.top = `${coords.top}px`;
+        popover.dataset.edge = position.edge || 'right';
+    }
+
+    function clearTimers() {
+        window.clearTimeout(openTimer); openTimer = null;
+        window.clearTimeout(closeTimer); closeTimer = null;
+        window.clearTimeout(touchTimer); touchTimer = null;
+    }
+
+    function openPopover() {
+        if (!visible || destroyed || drag?.moved) return;
+        clearTimers();
+        syncAssist();
+        popoverOpen = true;
+        popover.hidden = false;
+        positionPopover();
+    }
+
+    function closePopover() {
+        clearTimers();
+        popoverOpen = false;
+        popover.hidden = true;
+    }
+
+    function scheduleOpen() {
+        if (!visible || destroyed || drag?.moved) return;
+        window.clearTimeout(closeTimer); closeTimer = null;
+        if (popoverOpen) return;
+        window.clearTimeout(openTimer);
+        openTimer = window.setTimeout(openPopover, HOVER_OPEN_MS);
+    }
+
+    function scheduleClose() {
+        window.clearTimeout(openTimer); openTimer = null;
+        if (!popoverOpen) return;
+        window.clearTimeout(closeTimer);
+        closeTimer = window.setTimeout(closePopover, HOVER_CLOSE_MS);
+    }
+
+    const onPointerDown = event => {
+        if (event.button !== 0) return;
+        drag = {
+            pointerId: event.pointerId,
+            startX: event.clientX,
+            startY: event.clientY,
+            origX: position.x,
+            origY: position.y,
+            moved: false,
+            longPressed: false,
+        };
+        dockBtn.setPointerCapture?.(event.pointerId);
+        if (event.pointerType === 'touch') {
+            window.clearTimeout(touchTimer);
+            touchTimer = window.setTimeout(() => {
+                if (drag && !drag.moved) {
+                    drag.longPressed = true;
+                    openPopover();
+                }
+            }, LONG_PRESS_MS);
+        }
+    };
+
+    const onPointerMove = event => {
+        if (!drag || (drag.pointerId !== undefined && drag.pointerId !== event.pointerId)) return;
+        const dx = event.clientX - drag.startX;
+        const dy = event.clientY - drag.startY;
+        if (!drag.moved && Math.hypot(dx, dy) >= DRAG_THRESHOLD) {
+            drag.moved = true;
+            window.clearTimeout(touchTimer); touchTimer = null;
+            closePopover();
+            dockBtn.classList.add('is-dragging');
+        }
+        if (!drag.moved) return;
+        const clamped = clampMiniPosition({ x: drag.origX + dx, y: drag.origY + dy }, readViewport());
+        applyDockPosition({ ...clamped, edge: position.edge });
+    };
+
+    const onPointerUp = event => {
+        if (!drag || (drag.pointerId !== undefined && drag.pointerId !== event.pointerId)) return;
+        window.clearTimeout(touchTimer); touchTimer = null;
+        const current = drag;
+        drag = null;
+        dockBtn.classList.remove('is-dragging');
+        if (current.moved) {
+            const docked = dockMiniPosition(position, readViewport());
+            applyDockPosition(docked);
+            savePos(docked);
+            return;
+        }
+        if (current.longPressed) return;
+        closePopover();
+        onExpand?.();
+    };
+
+    const onKeyDown = event => {
+        if (event.key === 'Escape' && popoverOpen) closePopover();
+    };
+
+    const onResize = () => {
+        const docked = dockMiniPosition(position, readViewport(), position.edge);
+        applyDockPosition(docked);
+    };
+
+    const onDocPointerDown = event => {
+        if (!popoverOpen) return;
+        const path = typeof event.composedPath === 'function' ? event.composedPath() : [event.target];
+        if (path.includes(dockBtn) || path.includes(popover)) return;
+        closePopover();
+    };
+
+    dockBtn.addEventListener('pointerdown', onPointerDown);
+    dockBtn.addEventListener('pointerenter', scheduleOpen);
+    dockBtn.addEventListener('pointerleave', scheduleClose);
+    popover.addEventListener('pointerenter', () => { window.clearTimeout(closeTimer); closeTimer = null; });
+    popover.addEventListener('pointerleave', scheduleClose);
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+    window.addEventListener('resize', onResize);
+    window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('pointerdown', onDocPointerDown, true);
+
+    root.append(dockBtn, popover);
+    applyDockPosition(position);
+    syncAssist();
+
+    return {
+        element: dockBtn,
+        popover,
+        show({ label, onExpand: expandCb, onAssistChange: assistCb, status: nextStatus } = {}) {
+            if (destroyed) return dockBtn;
+            if (label) {
+                dockBtn.setAttribute('aria-label', label);
+                dockBtn.title = label;
+            }
+            if (typeof expandCb === 'function') onExpand = expandCb;
+            if (typeof assistCb === 'function') onAssistChange = assistCb;
+            if (nextStatus) status = nextStatus;
+            visible = true;
+            dockBtn.hidden = false;
+            applyDockPosition(dockMiniPosition(position, readViewport(), position.edge));
+            syncAssist();
+            return dockBtn;
+        },
+        hide() {
+            visible = false;
+            dockBtn.hidden = true;
+            closePopover();
+        },
+        setStatus(nextStatus) {
+            status = nextStatus || 'idle';
+            syncAssist();
+        },
+        openPopover,
+        closePopover,
+        syncAssist,
+        position: () => ({ ...position }),
+        destroy() {
+            if (destroyed) return;
+            destroyed = true;
+            clearTimers();
+            window.removeEventListener('pointermove', onPointerMove);
+            window.removeEventListener('pointerup', onPointerUp);
+            window.removeEventListener('pointercancel', onPointerUp);
+            window.removeEventListener('resize', onResize);
+            window.removeEventListener('keydown', onKeyDown);
+            document.removeEventListener('pointerdown', onDocPointerDown, true);
+            dockBtn.remove();
+            popover.remove();
+        },
+    };
+}
+
+module.exports = { createMiniDock, clampMiniPosition, dockMiniPosition, computePopoverPosition, STORAGE_KEY };
 },
 
 "ui/modal.js": function (module, exports, require) {
@@ -13443,10 +15020,34 @@ module.exports = [
     ".yixue-question-summary { color:#7d8795; font-size:11px; padding:10px 1px 8px; border-bottom:1px solid #edf0f4; }",
     ".yixue-question-log { max-height:min(240px,32vh); min-height:64px; overflow:auto; scrollbar-width:thin; font-size:12px; overflow-wrap:anywhere; }",
     ".yixue-question-log .yixue-log-line { padding:7px 0; border-bottom:1px solid #f0f2f6; }",
-    ".yixue-mini-dock { position:fixed; right:20px; bottom:24px; z-index:2147483001; width:56px; height:56px; border-radius:50%; border:2px solid #007aff; background:rgba(255,255,255,.94); backdrop-filter:blur(10px); box-shadow:0 10px 30px #17263c2e; display:grid; place-items:center; cursor:pointer; padding:0; touch-action:none; user-select:none; }",
+    ".yixue-mini-dock { position:fixed; z-index:2147483001; width:56px; height:56px; border-radius:50%; border:2px solid #007aff; background:rgba(255,255,255,.94); backdrop-filter:blur(10px); box-shadow:0 10px 30px #17263c2e; display:grid; place-items:center; cursor:grab; padding:0; touch-action:none; user-select:none; transition:left .18s ease,top .18s ease,box-shadow .18s ease,transform .15s ease; }",
+    ".yixue-mini-dock.is-dragging { cursor:grabbing; transition:none; transform:scale(1.06); box-shadow:0 14px 36px #17263c3d; }",
     ".yixue-mini-dock[hidden] { display:none; }",
     ".yixue-mini-dock img { width:32px; height:32px; border-radius:8px; object-fit:contain; pointer-events:none; }",
-    ".yixue-mini-dock-dot { position:absolute; right:2px; bottom:2px; width:12px; height:12px; border-radius:50%; background:#10b981; border:2px solid #fff; }",
+    ".yixue-mini-dock-dot { position:absolute; right:2px; bottom:2px; width:12px; height:12px; border-radius:50%; background:#10b981; border:2px solid #fff; transition:background .2s ease; }",
+    ".yixue-mini-dock[data-status=\"paused\"] .yixue-mini-dock-dot { background:#94a3b8; }",
+    ".yixue-mini-dock[data-status=\"attention\"] .yixue-mini-dock-dot { background:#f59e0b; animation:yixue-pulse 1.1s ease-in-out infinite; }",
+    ".yixue-mini-popover { position:fixed; z-index:2147483002; width:244px; max-width:calc(100vw - 16px); padding:12px; border-radius:16px; border:1px solid #e7ebf1; background:#fff; box-shadow:0 16px 46px #0f172a29; color:#1e293b; font:12.5px/1.45 -apple-system,BlinkMacSystemFont,\"Segoe UI\",\"PingFang SC\",\"Microsoft YaHei\",sans-serif; }",
+    ".yixue-mini-popover[hidden] { display:none; }",
+    ".yixue-mini-pop-head { display:flex; align-items:center; gap:8px; padding-bottom:9px; margin-bottom:10px; border-bottom:1px solid #edf1f6; }",
+    ".yixue-mini-pop-head strong { font-size:13px; font-weight:650; color:#1e293b; }",
+    ".yixue-mini-pop-logo, .yixue-mini-pop-logo img { display:block; width:22px; height:22px; border-radius:6px; object-fit:contain; }",
+    ".yixue-assist-grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; }",
+    ".yixue-assist-tile { display:flex; flex-direction:column; align-items:flex-start; gap:5px; padding:10px; border:1px solid #e9eef5; border-radius:12px; background:#f8fafc; color:#334155; text-align:left; cursor:pointer; transition:transform .15s ease,box-shadow .2s ease,background .2s ease; }",
+    ".yixue-assist-tile:hover { transform:translateY(-1px); box-shadow:0 6px 14px -8px #0f172a45; }",
+    ".yixue-assist-icon { display:grid; place-items:center; width:26px; height:26px; border-radius:8px; background:#fff; color:#64748b; font-size:12px; box-shadow:0 1px 3px #0f172a14; }",
+    ".yixue-assist-label { font-size:12.5px; font-weight:650; color:#1e293b; }",
+    ".yixue-assist-status { display:inline-flex; align-items:center; gap:4px; font-size:11px; color:#64748b; }",
+    ".yixue-assist-dot { width:6px; height:6px; border-radius:50%; background:#cbd5e1; }",
+    ".yixue-assist-tile.is-active { border-color:transparent; color:#fff; }",
+    ".yixue-assist-tile.is-active .yixue-assist-icon { background:#ffffff33; color:#fff; box-shadow:none; }",
+    ".yixue-assist-tile.is-active .yixue-assist-label { color:#fff; }",
+    ".yixue-assist-tile.is-active .yixue-assist-status { color:#ffffffde; }",
+    ".yixue-assist-tile.is-active .yixue-assist-dot { background:#4ade80; box-shadow:0 0 0 3px #4ade8040; }",
+    ".yixue-assist-tile.is-video.is-active { background:linear-gradient(135deg,#2563eb,#06b6d4); box-shadow:0 8px 18px -8px #2563eb99; }",
+    ".yixue-assist-tile.is-answer.is-active { background:linear-gradient(135deg,#7c3aed,#6366f1); box-shadow:0 8px 18px -8px #7c3aed99; }",
+    ".yixue-mini-expand { width:100%; margin-top:10px; min-height:34px; border:1px solid #dfebfc; border-radius:10px; background:#eef5ff; color:#006fe8; font-size:12px; font-weight:600; cursor:pointer; }",
+    ".yixue-mini-expand:hover { background:#e2eeff; }",
     ".yixue-attention-banner { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px; padding:8px 10px; border-radius:11px; border:1px solid #f59e0b; background:#fffbeb; color:#92400e; font-size:11.5px; }",
     ".yixue-attention-banner[hidden] { display:none; }",
     ".yixue-attention-banner button { flex:0 0 auto; border:0; border-radius:8px; background:#d97706; color:#fff; padding:4px 9px; font-size:11px; font-weight:600; cursor:pointer; }",
@@ -13468,13 +15069,31 @@ function maskToken(token) {
     return token.length > 12 ? `${token.slice(0, 6)}••••${token.slice(-4)}` : '••••••••';
 }
 
-function createQuestionPanel(context, { title = '题目助手', onConnect, onRefresh, onAiToggle, onAutoNextToggle, onClipboardToggle, onPause, showAutoNext = false, showClipboard = false, hideAccount = false }) {
-    const { document, window, root, bank, settings, answerCache, logoUrl, connect } = context;
+function createQuestionPanel(context, { title = '题目助手', onConnect, onRefresh, onAiToggle, onAutoNextToggle, onClipboardToggle, onPause, onAssistChange, showAutoNext = false, showClipboard = false, hideAccount = false }) {
+    const { document, window, root, bank, settings, answerCache, logoUrl, connect, showMiniDock, hideMiniDock, setMiniDockStatus } = context;
     const panel = element(document, 'aside', { id: 'yixue-question-panel', className: 'yixue-question-panel', 'aria-label': title, 'data-yixue-course-ui': 'true' });
     const titleText = element(document, 'strong', { text: title });
     const header = element(document, 'div', { className: 'yixue-question-header' }, [brand(document, logoUrl, 'yixue-question-mark'), titleText]);
     const body = element(document, 'div', { className: 'yixue-question-body' });
     let minimized = false;
+    let docked = false;
+    const restoreFromDock = () => {
+        if (!docked) return;
+        docked = false;
+        panel.hidden = false;
+        hideMiniDock?.();
+        resize();
+    };
+    const dockToggle = typeof showMiniDock === 'function' ? button(document, '◉', () => {
+        docked = true;
+        panel.hidden = true;
+        showMiniDock({
+            label: `展开 ${title}`,
+            onExpand: restoreFromDock,
+            onAssistChange,
+            status: paused ? 'paused' : 'running',
+        });
+    }, { className: 'yixue-panel-icon yixue-dock-icon', 'aria-label': '收起到悬浮球', title: '收起到吸边悬浮球' }) : null;
     const minimize = button(document, '−', () => {
         minimized = !minimized;
         body.hidden = minimized;
@@ -13483,6 +15102,7 @@ function createQuestionPanel(context, { title = '题目助手', onConnect, onRef
         minimize.setAttribute('aria-expanded', String(!minimized));
         resize();
     }, { className: 'yixue-panel-icon', 'aria-label': '最小化面板', 'aria-expanded': 'true' });
+    if (dockToggle) header.append(dockToggle);
     header.append(minimize);
 
     const token = element(document, 'span', { className: 'yixue-masked-token', 'data-masked-token': '', text: maskToken(bank.getToken()) });
@@ -13696,12 +15316,14 @@ function createQuestionPanel(context, { title = '题目助手', onConnect, onRef
             if (!hit) {
                 attentionResolver = null;
                 attentionBanner.hidden = true;
+                if (docked) setMiniDockStatus?.(paused ? 'paused' : 'running');
                 return;
             }
             attentionResolver = typeof onResolve === 'function' ? onResolve : null;
             attentionText.textContent = hit.label || '检测到需要人工处理的验证弹窗，请完成后继续。';
             attentionButton.hidden = !attentionResolver;
             attentionBanner.hidden = false;
+            if (docked) setMiniDockStatus?.('attention');
         },
         log: (message, tone) => appendLog(document, logs, message, tone),
         setSummary(stats = {}) {
@@ -13710,7 +15332,10 @@ function createQuestionPanel(context, { title = '题目助手', onConnect, onRef
             if (!hideAccount && bank.usageLabel) usageLine.textContent = bank.usageLabel();
         },
         isPaused: () => paused,
-        setPaused,
+        setPaused: async (value, opts) => {
+            await setPaused(value, opts);
+            if (docked) setMiniDockStatus?.(paused ? 'paused' : 'running');
+        },
         waitIfPaused(signal) {
             if (signal?.aborted) return Promise.reject(signal.reason || new window.DOMException('操作已取消', 'AbortError'));
             if (!paused || destroyed) return Promise.resolve();
@@ -13726,6 +15351,7 @@ function createQuestionPanel(context, { title = '题目助手', onConnect, onRef
             if (destroyed) return;
             destroyed = true;
             paused = false;
+            if (docked) { docked = false; hideMiniDock?.(); }
             for (const resume of [...pauseWaiters]) resume();
             unsubscribe();
             productInfo.destroy();
