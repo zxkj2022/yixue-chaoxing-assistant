@@ -6,6 +6,7 @@ const defaults = Object.freeze({
     // 本地后台守护进程（127.0.0.1:6503/add）仅支持在代码内手动开启，不在 UI 展示
     localDaemonEnabled: false, localDaemonUrl: 'http://127.0.0.1:6503/add',
     autoNextQuestion: true, autoMastery: false,
+    assistVideo: true, assistAnswer: true,
     beisu: 1, vgqtlv: 85, dailyLimitHours: 18,
 });
 function createSettings({ read, write }) {

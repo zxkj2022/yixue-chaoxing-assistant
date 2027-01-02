@@ -1,5 +1,7 @@
 'use strict';
 const { unwrapWindow } = require('../core/primitives');
+const { zhihuishuCourseKey } = require('../core/course-queue');
+const { createMasteryController } = require('./zhihuishu-mastery');
 
 function classifyZhihuishu(href) {
     let url;
@@ -10,6 +12,7 @@ function classifyZhihuishu(href) {
         if (/\/resource\/online\/preview(?:[/?#]|$)/i.test(path)) return 'polymas-preview';
         if (/\/stu\/answer-training|\/practiceQuestions/i.test(path)) return 'work';
         if (/\/tools-hike\/studentStudyResource|\/aidedteaching\/sourceLearning|\/study|\/learn/i.test(path)) return 'study';
+        if (/\/stu-hike\/agent-course-hike\/ai-course-center/i.test(path)) return 'entry';
         return null;
     }
     if (host !== 'zhihuishu.com' && !host.endsWith('.zhihuishu.com')) return null;
@@ -18,6 +21,7 @@ function classifyZhihuishu(href) {
     if (/\/(?:ReviewExam|ReviewTestOrExam|studentReviewTestOrExam|stuExamWeb\.html|examloop|exam)(?:[/?#]|$)|\/atHomeworkExam\/stu\/examQ\/examexercise/i.test(path)
         || ['smartcourseexam.zhihuishu.com', 'studentexamcomh5.zhihuishu.com', 'studentexambaseh5.zhihuishu.com'].includes(host)) return 'exam';
     if (host === 'onlineweb.zhihuishu.com' && /\/onlinestuh5(?:[/?#]|$)/.test(path)) return 'entry';
+    if (host === 'wenda.zhihuishu.com' && /\/stu\/courseInfo\/studyResource/i.test(path)) return 'entry';
     if ([
         'studyvideoh5.zhihuishu.com',
         'studyplush5.zhihuishu.com',
@@ -27,8 +31,8 @@ function classifyZhihuishu(href) {
         'courseresource.zhihuishu.com',
         'lc.zhihuishu.com',
     ].includes(host)) return 'study';
-    if (/\/(?:learnPage|singleCourse|courseVideo|vod_room|aidedteaching\/sourceLearning|tools-hike\/studentStudyResource|study\/mastery)(?:[/?#]|$)/i.test(path)) return 'study';
-    if (['studywisdomh5.zhihuishu.com', 'wisdom-mooc.zhihuishu.com'].includes(host) && /\/study\/(?:index|mastery)(?:[/?#]|$)/i.test(path)) return 'study';
+    if (/\/(?:learnPage|singleCourse|courseVideo|vod_room|aidedteaching\/sourceLearning|tools-hike\/studentStudyResource|study\/mastery|pointOfMastery|masteryHistory)(?:[/?#]|$)/i.test(path)) return 'study';
+    if (['studywisdomh5.zhihuishu.com', 'wisdom-mooc.zhihuishu.com'].includes(host) && /\/(?:study\/(?:index|mastery)|pointOfMastery\/)/i.test(path)) return 'study';
     return null;
 }
 
@@ -282,25 +286,12 @@ function createZhihuishuStudy({ document, window = document.defaultView, setting
             });
         } catch { playing = false; blocked = 'autoplay'; status = 'blocked'; notice('autoplay', '播放器未能开始播放，请手动播放后继续。'); publish(); }
     };
+    const masteryController = createMasteryController({ document, window, store, settings, onLog: log });
     const checkMasteryTask = () => {
         if (settings.get('autoMastery', false) !== true || !store) return false;
-        const cards = [...document.querySelectorAll('[class*="mastery"],[class*="knowledge-point"],.point-card')];
-        for (const card of cards) {
-            const match = String(card.textContent || '').match(/(\d+(?:\.\d+)?)\s*%/);
-            if (!match || Number(match[1]) >= 80) continue;
-            const pointId = card.dataset?.id || card.textContent.trim().slice(0, 40);
-            const task = store.read('zhsMasteryTask', { attempts: {} }) || { attempts: {} };
-            const count = Number(task.attempts?.[pointId] || 0);
-            if (count >= 3) continue;
-            task.returnUrl = window.location.href;
-            task.attempts = { ...(task.attempts || {}), [pointId]: count + 1 };
-            store.write('zhsMasteryTask', task);
-            log(`发现掌握度低于 80%（${match[1]}%）的知识点，准备自动进入练习（第 ${count + 1}/3 次）…`);
-            const link = card.querySelector('a,button') || card;
-            link.click();
-            return true;
-        }
-        return false;
+        const courseKey = zhihuishuCourseKey(window.location?.href || '');
+        const res = masteryController.pickAndEnterNextCard(courseKey);
+        return Boolean(res?.entered);
     };
     const advance = (manual = false) => {
         if (!running || signal?.aborted || (!manual && userPaused)) return false;
@@ -468,4 +459,83 @@ function createZhihuishuStudy({ document, window = document.defaultView, setting
     return { start, pause, resume, next: () => advance(true), stop, destroy: stop, snapshot };
 }
 
-module.exports = { classifyZhihuishu, createZhihuishuStudy, setupPolymasPreviewBridge, setMediaPlaybackRate };
+function resolveZhsCourseUrl(item, baseOrigin = 'https://studyvideoh5.zhihuishu.com') {
+    if (!item || typeof item !== 'object') return '';
+    for (const field of ['studyUrl', 'courseUrl', 'jumpUrl', 'learnUrl', 'url', 'href']) {
+        const val = String(item[field] || '').trim();
+        if (/^https?:\/\/[^/]*(?:zhihuishu\.com|polymas\.com)\//i.test(val)) return val;
+    }
+    const secret = String(item.secret || item.recruitAndCourseId || item.secretStr || '').trim();
+    if (secret) {
+        if (item.courseType === 'smart' || item.isSmartCourse || item.smartCourse) {
+            return `https://smartcoursestudent.zhihuishu.com/learnPage?recruitAndCourseId=${encodeURIComponent(secret)}`;
+        }
+        return `${baseOrigin}/stuStudy?recruitAndCourseId=${encodeURIComponent(secret)}`;
+    }
+    const courseId = String(item.courseId || item.id || '').trim();
+    if (courseId && /^\d+$/.test(courseId)) {
+        return `https://wenda.zhihuishu.com/stu/courseInfo/studyResource?courseId=${encodeURIComponent(courseId)}`;
+    }
+    return '';
+}
+
+function parseZhihuishuLobbyCourses({ document, window = document?.defaultView } = {}) {
+    if (!document) return [];
+    const results = [];
+    const seen = new Set();
+    const pushCourse = (url, rawName, progress) => {
+        if (!url) return;
+        let normalizedUrl = '';
+        try {
+            const parsed = new URL(url, window?.location?.href || 'https://onlineweb.zhihuishu.com');
+            if (!/^https?:$/.test(parsed.protocol) || !/(?:^|\.)(?:zhihuishu\.com|polymas\.com)$/i.test(parsed.hostname)) return;
+            normalizedUrl = parsed.href;
+        } catch (_) { return; }
+        const pct = Number(progress);
+        if (Number.isFinite(pct) && pct >= 100) return;
+        const key = zhihuishuCourseKey(normalizedUrl);
+        if (!key || seen.has(key)) return;
+        seen.add(key);
+        const name = String(rawName || '').replace(/\s+/g, ' ').trim().slice(0, 80) || '智慧树课程';
+        results.push({ key, name, url: normalizedUrl });
+    };
+
+    // 通道 1：读取大厅 Vue 组件实例中的结构化课程列表
+    try {
+        const nodes = document.querySelectorAll('div, section, main, ul');
+        let visited = 0;
+        for (const el of nodes) {
+            if (++visited > 400) break;
+            const rawEl = unwrapWindow(el);
+            const vm = rawEl?.__vue__ || rawEl?.__vueParentComponent?.proxy;
+            if (!vm || typeof vm !== 'object') continue;
+            for (const prop of ['courseList', 'shareCourseList', 'smartCourseList', 'flipCourseList', 'studyCourseList', 'list', 'records']) {
+                const arr = vm[prop];
+                if (!Array.isArray(arr) || !arr.length || arr.length > 200) continue;
+                for (const item of arr) {
+                    if (!item || typeof item !== 'object') continue;
+                    const name = item.courseName || item.name || item.title || item.recruitName || '';
+                    const url = resolveZhsCourseUrl(item);
+                    const pct = item.progress ?? item.studyProgress ?? item.learnProgress ?? item.finishRate;
+                    if (name && url) pushCourse(url, name, pct);
+                }
+            }
+        }
+    } catch (_) {}
+
+    // 通道 2：DOM 课程卡片与直达学习链接兜底
+    try {
+        const links = document.querySelectorAll('a[href*="studyvideoh5"], a[href*="studyplush5"], a[href*="smartcoursestudent"], a[href*="studywisdomh5"], a[href*="fusioncourseh5"], a[href*="sourceLearning"], a[href*="studentStudyResource"], a[href*="recruitAndCourseId="]');
+        for (const a of links) {
+            const card = a.closest('.course-item, .myCourse, [class*="course-card"], li') || a;
+            const cardText = String(card.textContent || '');
+            if (/(?:100(?:\.0+)?%|已完成|已结课)/.test(cardText)) continue;
+            const titleNode = card.querySelector('.courseName, .course-name, .name, .title, h3, h4') || a;
+            pushCourse(a.getAttribute('href') || a.href, titleNode.textContent, NaN);
+        }
+    } catch (_) {}
+
+    return results;
+}
+
+module.exports = { classifyZhihuishu, createZhihuishuStudy, setupPolymasPreviewBridge, setMediaPlaybackRate, parseZhihuishuLobbyCourses };

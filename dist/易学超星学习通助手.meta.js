@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name          超星学习通｜知到智慧树 免费网课助手 - 易学 网课助手｜自动答题｜免费搜题｜全能刷课｜海量题库
 // @namespace     易学团队
-// @version       1.2.3.1
+// @version       1.2.4
 // @description   超星学习通、知到智慧树免费网课助手（刷课脚本）：自动刷课、自动答题、视频倍速、多课队列连刷、人脸/验证码智能提醒、解除复制粘贴限制，题库 + AI 双引擎支持 OAuth 一键授权自动同步 Token。全面支持雨课堂、中国大学MOOC、智慧职教、学堂在线、U校园、WE Learn、青书学堂、出头科技、国家开放大学、安全微伴、优学院、酷学院、网梯、蓝墨云班课、景德镇艺术职业学院、绎通云、山东专技、西财在线、成都职业培训网络学院、华医网、举名教育、河南继续医学教育、浙江在线开放课程（zjooc.cn）、呼伦贝尔专技（chinahrt.cn）、四川干部网络学院、湖北专技（chinamde.cn）、福建开大三明学院、弘成学起Plus 通用（sccchina.net/chinaedu.net/鲁东/山东第一医大/智城/杭电）、小象学习、上海大学继教、智慧航安、亿学宝、人社优培等 37+ 平台｜超星字体加密解析｜严格域名白名单零外部依赖
 // @author        三街网络
 // @copyright     2026 三街网络，保留所有权利
@@ -107,6 +107,7 @@
 // @grant         GM_info
 // @grant         GM_getValue
 // @grant         GM_setValue
+// @grant         GM_deleteValue
 // @grant         GM_addValueChangeListener
 // @grant         GM_removeValueChangeListener
 // @grant         GM_registerMenuCommand

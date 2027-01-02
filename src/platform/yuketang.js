@@ -4,11 +4,31 @@ const { createUniversalWatch, isElementVisible } = require('./universal-watch');
 const { createUniversalQuiz, readProfileQuestions } = require('./universal-quiz');
 const { createYktFontDecoder } = require('../questions/ykt-font');
 
+const YKT_EXAM_CHANNEL = 'yixue-ykt-exam-v1';
+const YKT_EXAM_HOSTS = new Set(['examination.xuetangx.com', 'changjiang-exam.yuketang.cn']);
+
+function isYktExamOrigin(hrefOrOrigin) {
+    try {
+        const url = new URL(hrefOrOrigin);
+        if (!/^https?:$/.test(url.protocol)) return false;
+        return YKT_EXAM_HOSTS.has(url.hostname.toLowerCase());
+    } catch (_) { return false; }
+}
+
+function isYktParentOrigin(origin) {
+    try {
+        const url = new URL(origin);
+        return /^https?:$/.test(url.protocol) && /(?:^|\.)yuketang\.cn$/i.test(url.hostname);
+    } catch (_) { return false; }
+}
+
 function classifyYuketang(href) {
     try {
         const url = new URL(href);
-        if (!/(^|\.)yuketang\.cn$/i.test(url.hostname)) return '';
+        const host = url.hostname.toLowerCase();
         const full = url.pathname + url.hash;
+        if (!/(^|\.)yuketang\.cn$/i.test(host)) return '';
+        if (YKT_EXAM_HOSTS.has(host) && /^\/exam/i.test(url.pathname)) return 'quiz';
         if (/\/ai-workspace\/.*(?:self-test|exercise|practice)|\/homework\/|\/exam\/|\/paper\/|\/exercise|studentExercise|quiz/i.test(full)) return 'quiz';
         if (/\/v2\/web\/|\/pro\/lms\/|\/video\/|\/lms\/learn|\/ppt\/|\/lesson\//i.test(full)) return 'study';
         return 'entry';
@@ -21,6 +41,148 @@ function yuketangCourseKey(href) {
         const m = (url.pathname + url.hash).match(/(?:studentLog|lms|course|classroom|sign)\/(\d+)/i);
         return m ? 'ykt:' + m[1] : 'ykt:' + url.hostname + url.pathname;
     } catch (_) { return ''; }
+}
+
+function createYktExamHostBridge({ document, window = document?.defaultView, settings, bank, onLog = () => {}, onSummary = () => {} } = {}) {
+    if (!document || !window) return { sync: () => false, stop: () => {} };
+    let target = null;
+    let epoch = 1;
+    let timer = null;
+    const findExamFrame = () => {
+        const frames = [...document.querySelectorAll('iframe#iframeQuizId, iframe[src*="examination.xuetangx.com/exam"], iframe[src*="changjiang-exam.yuketang.cn/exam"]')]
+            .filter(frame => isElementVisible(frame) && frame.contentWindow);
+        if (frames.length !== 1) return null;
+        const frame = frames[0];
+        let origin = '';
+        try {
+            const url = new URL(frame.getAttribute('src') || frame.src, window.location.href);
+            if (isYktExamOrigin(url.href)) origin = url.origin;
+        } catch (_) {}
+        return origin ? { win: frame.contentWindow, origin } : null;
+    };
+    const send = enabled => {
+        if (!target) return;
+        try {
+            target.win.postMessage({
+                channel: YKT_EXAM_CHANNEL,
+                type: 'sync',
+                enabled: Boolean(enabled),
+                epoch,
+            }, target.origin);
+        } catch (_) {}
+    };
+    const reset = () => {
+        send(false);
+        target = null;
+        epoch += 1;
+    };
+    const onMessage = event => {
+        if (!target || event.source !== target.win || event.origin !== target.origin) return;
+        const data = event.data;
+        if (!data || typeof data !== 'object' || data.channel !== YKT_EXAM_CHANNEL || data.epoch !== epoch) return;
+        if (data.type === 'summary' && Number.isFinite(data.total)) {
+            onSummary({ total: data.total, answered: data.answered || 0 });
+            const rate = data.total > 0 ? ((data.answered || 0) / data.total * 100).toFixed(1) : '0.0';
+            onLog(`雨课堂跨域试卷当前页已填 ${data.answered || 0}/${data.total} 题（匹配率 ${rate}%），请人工核对后保存或提交。`, 'info');
+        } else if (data.type === 'log' && typeof data.message === 'string') {
+            onLog(data.message, data.tone || 'info');
+        }
+    };
+    const sync = () => {
+        const found = findExamFrame();
+        if (target && (!found || target.win !== found.win || target.origin !== found.origin)) reset();
+        if (!found) return false;
+        const enabled = settings?.get?.('assistAnswer', true) !== false && Boolean(bank?.getToken?.());
+        if (!target) {
+            target = found;
+            onLog(enabled ? '已识别雨课堂跨域考试 iframe，已建立跨源桥接（默认只填不交卷）。' : '已识别雨课堂跨域考试 iframe，请先连接题库并开启答题助手。', 'info');
+        }
+        send(enabled);
+        return true;
+    };
+    window.addEventListener('message', onMessage);
+    timer = window.setInterval(sync, 1500);
+    sync();
+    return {
+        sync,
+        stop() {
+            window.clearInterval(timer);
+            timer = null;
+            reset();
+            window.removeEventListener('message', onMessage);
+        },
+    };
+}
+
+function setupYktExamFrameBridge({ document, window = document?.defaultView, settings, store, bank, answerCache, unsafeWindow, fetchBytes, glyphTable } = {}) {
+    if (!document || !window || window === window.top || !isYktExamOrigin(window.location?.href || '')) return () => {};
+    let activeEpoch = -1;
+    let leaseUntil = 0;
+    let parentOrigin = '';
+    let running = false;
+    let lastFingerprint = '';
+    let controller = null;
+    const adapter = createYuketangAdapter({ document, window, settings, store, bank, answerCache, unsafeWindow, fetchBytes, glyphTable });
+    const quiz = adapter.createQuiz();
+    const stopCurrent = () => {
+        leaseUntil = 0;
+        controller?.abort();
+        controller = null;
+        running = false;
+    };
+    const pageFingerprint = () => {
+        const items = [...document.querySelectorAll('.exam-question, .paper-question, .question-item, .subject-item, .container-problem')];
+        return items.map(el => String(el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60)).filter(Boolean).join('|');
+    };
+    const runOnce = async epoch => {
+        if (running || Date.now() >= leaseUntil || !bank?.getToken?.()) return;
+        const fp = pageFingerprint();
+        if (!fp || fp === lastFingerprint) return;
+        running = true;
+        controller = new AbortController();
+        try {
+            const res = await quiz.run(document, { signal: controller.signal });
+            if (epoch === activeEpoch && Date.now() < leaseUntil && parentOrigin) {
+                lastFingerprint = fp;
+                window.parent.postMessage({
+                    channel: YKT_EXAM_CHANNEL,
+                    type: 'summary',
+                    epoch,
+                    total: Number(res?.total) || 0,
+                    answered: Number(res?.answered) || 0,
+                }, parentOrigin);
+            }
+        } catch (err) {
+            if (err?.name !== 'AbortError' && epoch === activeEpoch && parentOrigin) {
+                window.parent.postMessage({ channel: YKT_EXAM_CHANNEL, type: 'log', epoch, message: '雨课堂跨域试卷处理提示：' + err.message, tone: 'warning' }, parentOrigin);
+            }
+        } finally {
+            running = false;
+            controller = null;
+        }
+    };
+    const onMessage = event => {
+        if (event.source !== window.parent || !isYktParentOrigin(event.origin)) return;
+        const data = event.data;
+        if (!data || typeof data !== 'object' || data.channel !== YKT_EXAM_CHANNEL || data.type !== 'sync') return;
+        if (typeof data.enabled !== 'boolean' || !Number.isSafeInteger(data.epoch)) return;
+        if (!data.enabled || data.epoch !== activeEpoch) {
+            stopCurrent();
+            lastFingerprint = '';
+        }
+        if (!data.enabled) return;
+        activeEpoch = data.epoch;
+        parentOrigin = event.origin;
+        leaseUntil = Date.now() + 4000;
+        void runOnce(activeEpoch);
+    };
+    window.addEventListener('message', onMessage);
+    window.addEventListener('pagehide', stopCurrent);
+    return () => {
+        stopCurrent();
+        window.removeEventListener('message', onMessage);
+        window.removeEventListener('pagehide', stopCurrent);
+    };
 }
 
 function createYuketangAdapter({ document, window = document?.defaultView, settings, store, bank, answerCache, unsafeWindow, attentionGuard, fetchBytes, glyphTable, signal, emit = () => {}, onLog, onQuestionProgress, waitIfPaused } = {}) {
@@ -160,4 +322,14 @@ function createYuketangAdapter({ document, window = document?.defaultView, setti
     };
 }
 
-module.exports = { classifyYuketang, yuketangCourseKey, createYuketangAdapter };
+module.exports = {
+    YKT_EXAM_CHANNEL,
+    YKT_EXAM_HOSTS,
+    isYktExamOrigin,
+    isYktParentOrigin,
+    classifyYuketang,
+    yuketangCourseKey,
+    createYktExamHostBridge,
+    setupYktExamFrameBridge,
+    createYuketangAdapter,
+};

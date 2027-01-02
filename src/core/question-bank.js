@@ -10,12 +10,15 @@ const SEARCH_RATE_LIMIT_BASE_MS = 2000;
 const SEARCH_MAX_RETRIES = 2;
 const DELIVERED_CACHE_LIMIT = 200;
 const OAUTH_CLIENT_ID = 'app_ys_dcb264a867e45f67';
-const OAUTH_ALLOWED_HOSTS = new Set(['tk.sanzwk.com', 'api.sanzwk.com']);
+const OAUTH_WEBSITE = 'https://tk.sanzwk.com';
+const OAUTH_ALLOWED_HOSTS = new Set(['tk.sanzwk.com', 'sanzwk.com']);
 const isSafeAuthorizeUrl = raw => {
     try {
         const url = new URL(String(raw || ''));
         if (url.protocol !== 'https:' || url.username || url.password) return '';
-        return OAUTH_ALLOWED_HOSTS.has(url.hostname.toLowerCase()) ? url.href : '';
+        if (!OAUTH_ALLOWED_HOSTS.has(url.hostname.toLowerCase())) return '';
+        if (!/^\/authorize\/?$/i.test(url.pathname) || !url.searchParams.get('code')?.trim()) return '';
+        return url.href;
     } catch (_) {
         return '';
     }
@@ -44,7 +47,7 @@ const cleanBankOptions = (rawOptions, type, toText) => {
         });
 };
 // Standalone transport: the page code below consumes a normalized answer string.
-function createQuestionBankClient({ request, getValue, setValue, toText = value => String(value ?? ''), now = () => Date.now() }) {
+function createQuestionBankClient({ request, getValue, setValue, deleteValue, fetchImpl, clearOnUnauthorized = false, toText = value => String(value ?? ''), now = () => Date.now() }) {
     const defaultBase = 'https://api.sanzwk.com';
     const legacyBase = 'https://tk.sanzwk.com';
     const canonicalBase = value => value === legacyBase ? defaultBase : value;
@@ -60,11 +63,13 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
     let balance = null, balanceError = '', balanceIdentity = '', balanceEpoch = 0;
     let balanceFlight = null, balanceAttempt = null, balanceRetryAt = 0, balanceUpdatedAt = 0;
     const balanceListeners = new Set();
+    const unauthorizedListeners = new Set();
     let compatibilityUntil = 0, compatibilityProbeAfter = 0, compatibilityFlight = null, routeEpoch = 0;
     const resetRoute = () => { routeEpoch++; compatibilityUntil = 0; compatibilityProbeAfter = 0; compatibilityFlight = null; };
     let capability = null, capabilityError = '', capabilityIdentity = '', capabilityFlight = null, capabilityAttempt = null, capabilityRetryAt = 0, capabilityUpdatedAt = 0, capabilityEpoch = 0;
     const aiReasons = { account_disabled: '账户未开启 AI，请到题库账户设置开启', plan_disallowed: '当前套餐不允许 AI', service_unavailable: 'AI 服务未就绪', unsupported_model: '当前 AI 模型暂不支持', insufficient_points: 'AI 所需积分不足', not_requested: '本次未请求 AI', answer_found: '普通题源已命中，无需 AI', cache_hit: '使用 AI 缓存结果', interrupted: 'AI 查询已中断', query_error: '查询异常，未完成 AI 查询', none: 'AI 可用' };
     const notifyBalance = () => { for (const listener of balanceListeners) { try { listener(); } catch (_) {} } };
+    const notifyUnauthorized = info => { for (const listener of unauthorizedListeners) { try { listener(info); } catch (_) {} } };
     const resetBalance = () => {
         capabilityEpoch++;
         capability = null; capabilityError = ''; capabilityIdentity = ''; capabilityFlight = null; capabilityAttempt = null; capabilityRetryAt = 0; capabilityUpdatedAt = 0;
@@ -82,11 +87,40 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
         const origin = getValue('yixueApiTokenOrigin', defaultBase);
         return canonicalBase(origin) === defaultBase && isValidToken(token) ? token : '';
     };
+    let knownToken = getToken();
     const clearCollection = () => {
         setValue('yixueSubmissionToken', '');
         setValue('yixueSubmissionConsent', false);
         setValue('yixueSubmissionSeen', '');
         for (const key of ['yixueSubmissionOwner', 'yixueSubmissionHistory', 'yixueSubmissionRetry', 'yixueSubmissionProvision', 'yixueSubmissionNext']) setValue(key, null);
+    };
+    const removeStoredToken = () => {
+        if (typeof deleteValue === 'function') {
+            try { deleteValue(tokenKey); return; } catch (_) {}
+        }
+        setValue(tokenKey, '');
+    };
+    const clearToken = ({ reason = 'manual', keepBlocked = false } = {}) => {
+        const hadToken = Boolean(getToken() || knownToken);
+        removeStoredToken();
+        setValue(pendingKey, {});
+        setValue('yixueTokenRevision', uuid());
+        deliveredCache.clear();
+        clearCollection();
+        knownToken = '';
+        usage = '尚未查询题目';
+        if (!keepBlocked) blocked = null;
+        resetBalance();
+        if (reason === 'unauthorized' && hadToken) notifyUnauthorized({ reason, cleared: true });
+        return hadToken;
+    };
+    const handleUnauthorized = (usedToken, endpoint, { keepBlocked = false } = {}) => {
+        if (!usedToken || getToken() !== usedToken) return;
+        if (clearOnUnauthorized) {
+            clearToken({ reason: 'unauthorized', keepBlocked });
+        } else {
+            notifyUnauthorized({ reason: 'unauthorized', endpoint, cleared: false });
+        }
     };
     const setToken = value => {
         if (!isValidToken(value)) throw new Error('请完整复制题库「脚本接入」中的 Token；支持新版无前缀 Token，也兼容已有 ys_、tk_ Token。');
@@ -100,6 +134,7 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
         }
         setValue(tokenKey, value);
         setValue('yixueApiTokenOrigin', defaultBase);
+        knownToken = value;
         blocked = null;
     };
     const routeState = () => {
@@ -255,6 +290,7 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
                 capabilityError = ({ 401: 'AI 状态查询失败：Token 无效', 403: 'AI 状态查询未获授权', 404: '题库暂未提供 AI 能力查询，仍可正常搜题', 429: 'AI 状态查询过于频繁，请稍后刷新' })[response.status] || requestErrorLabel(response, 'AI 状态响应格式不匹配，请稍后刷新');
                 if ([401, 403].includes(response.status)) capability = null;
                 if ([404, 429].includes(response.status)) capabilityRetryAt = now() + 60000;
+                if (response.status === 401) handleUnauthorized(token, '/api/v1/capabilities');
             }
         }).finally(() => { if (capabilityFlight === flight) { capabilityFlight = null; notifyBalance(); } }).then(capabilitiesState);
         return flight.promise;
@@ -304,6 +340,7 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
                 balanceError = errors[response.status] || requestErrorLabel(response, '余额响应格式不匹配');
                 if ([401, 403].includes(response.status)) balance = null;
                 if ([404, 429].includes(response.status)) balanceRetryAt = now() + 60000;
+                if (response.status === 401) handleUnauthorized(token, '/api/v1/balance');
             }
         }).finally(() => { if (balanceFlight === flight) { balanceFlight = null; notifyBalance(); } }).then(balanceState);
         return flight.promise;
@@ -405,6 +442,7 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
         if (messages[response.status]) {
             if (response.status !== 429) forget();
             blocked = fail(messages[response.status], true);
+            if (response.status === 401) handleUnauthorized(token, '/api/v1/search', { keepBlocked: true });
             return blocked;
         }
         if (response.status === 422) { forget(); return fail('题目字段或请求标识未通过题库校验。'); }
@@ -450,18 +488,61 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
         rememberDelivered(idempotencyKey, result);
         return result;
     };
-    let oauthFallbackUntil = 0;
-    const oauthOrigin = () => (now() < oauthFallbackUntil ? legacyBase : routeState().activeOrigin);
-    const oauthJsonRequest = async (path, options = {}) => {
-        const origin = options.origin || oauthOrigin();
-        const response = await rawJsonRequest(path, { ...options, origin });
-        if (options.signal?.aborted || response.aborted) return { ...response, origin, aborted: true };
-        const shouldFallback = !options.origin && origin === defaultBase
-            && ([404, 502, 503, 525, 526].includes(response.status) || response.reason === 'tls' || response.reason === 'network');
-        if (!shouldFallback) return { ...response, origin };
-        const fallbackResponse = await rawJsonRequest(path, { ...options, origin: legacyBase });
-        if (fallbackResponse.status === 200) oauthFallbackUntil = now() + 600000;
-        return { ...fallbackResponse, origin: legacyBase };
+    let oauthSession = 0;
+    const cancelOAuth = () => { oauthSession += 1; };
+    const oauthJsonRequest = (path, { method = 'GET', body, timeout = 15000, signal } = {}) => {
+        const origin = defaultBase;
+        const url = origin + path;
+        const headers = { Accept: 'application/json' };
+        if (body !== undefined) headers['Content-Type'] = 'application/json';
+        if (typeof request === 'function') {
+            return new Promise(resolve => {
+                let handle, settled = false;
+                const finish = result => { if (!settled) { settled = true; clearTimeout(timer); signal?.removeEventListener('abort', cancel); resolve({ origin, ...result }); } };
+                const cancel = () => { finish({ status: 0, aborted: true }); try { handle?.abort(); } catch (_) {} };
+                const timer = setTimeout(() => { finish({ status: 0, reason: 'timeout' }); try { handle?.abort(); } catch (_) {} }, timeout);
+                if (signal?.aborted) { cancel(); return; }
+                signal?.addEventListener('abort', cancel, { once: true });
+                try {
+                    handle = request({
+                        method, url, headers, anonymous: true, redirect: 'error', timeout,
+                        ...(body === undefined ? {} : { data: JSON.stringify(body) }),
+                        onload: response => {
+                            try {
+                                if (response.finalUrl && new URL(response.finalUrl).origin !== origin) return finish({ status: 0, reason: 'redirect' });
+                                const payload = JSON.parse(response.responseText || '{}');
+                                finish({ status: response.status, body: payload && typeof payload === 'object' ? payload : {} });
+                            } catch (_) { finish({ status: response.status || 0, reason: 'format' }); }
+                        },
+                        onerror: error => finish({ status: 0, reason: classifyRequestError(error) }),
+                        ontimeout: () => finish({ status: 0, reason: 'timeout' }),
+                        onabort: () => finish({ status: 0, reason: 'aborted' }),
+                    });
+                } catch (error) { finish({ status: 0, reason: classifyRequestError(error) }); }
+            });
+        }
+        const fetcher = typeof fetchImpl === 'function' ? fetchImpl : (typeof fetch === 'function' ? fetch : null);
+        if (!fetcher) return Promise.resolve({ origin, status: 0, reason: 'network' });
+        const controller = new AbortController();
+        let timedOut = false;
+        const onAbort = () => controller.abort();
+        if (signal?.aborted) return Promise.resolve({ origin, status: 0, aborted: true });
+        signal?.addEventListener('abort', onAbort, { once: true });
+        const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeout);
+        return Promise.resolve(fetcher(url, {
+            method, mode: 'cors', credentials: 'omit', headers,
+            ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+            signal: controller.signal,
+        })).then(async resp => {
+            const raw = await resp.text();
+            try {
+                const payload = JSON.parse(raw || '{}');
+                return { origin, status: resp.status, body: payload && typeof payload === 'object' ? payload : {} };
+            } catch (_) { return { origin, status: resp.status || 0, reason: 'format' }; }
+        }, error => ({
+            origin, status: 0,
+            ...(signal?.aborted ? { aborted: true } : { reason: timedOut ? 'timeout' : classifyRequestError(error) }),
+        })).finally(() => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); });
     };
     const startOAuthDeviceFlow = async ({ signal, clientId = OAUTH_CLIENT_ID } = {}) => {
         const bodyPayload = clientId ? { client_id: String(clientId).trim() } : {};
@@ -482,8 +563,8 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
         const interval = Math.max(2, Math.min(30, Number(response.body.interval) || 2));
         return { deviceCode, code, authorizeUrl, expiresIn, interval, origin: response.origin };
     };
-    const pollOAuthDeviceToken = async (deviceCode, { signal, origin } = {}) => {
-        const response = await oauthJsonRequest('/api/v1/oauth/token?device_code=' + encodeURIComponent(String(deviceCode || '')), { method: 'GET', timeout: 15000, signal, origin });
+    const pollOAuthDeviceToken = async (deviceCode, { signal } = {}) => {
+        const response = await oauthJsonRequest('/api/v1/oauth/token?device_code=' + encodeURIComponent(String(deviceCode || '')), { method: 'GET', timeout: 15000, signal });
         if (response.aborted || signal?.aborted) throw abortError('已取消授权');
         if (response.status === 429) return { status: 'rate_limited' };
         if (response.status === 200 && response.body) {
@@ -524,66 +605,92 @@ function createQuestionBankClient({ request, getValue, setValue, toText = value 
             doc.addEventListener('visibilitychange', onVisible);
         });
     };
-    const authorizeWithOAuth = async ({ openTab, onOpened, onStatus, signal, wait = delay, document: doc, clientId = OAUTH_CLIENT_ID } = {}) => {
+    const authorizeWithOAuth = async ({ openTab, onOpened, onStatus, onTick, signal, wait = delay, document: doc, clientId = OAUTH_CLIENT_ID } = {}) => {
+        const sid = ++oauthSession;
+        const isCancelled = () => sid !== oauthSession || Boolean(signal?.aborted);
         const flow = await startOAuthDeviceFlow({ signal, clientId });
-        try { openTab?.(flow.authorizeUrl); } catch (_) {}
+        if (isCancelled()) throw abortError('已取消授权');
         onOpened?.({ code: flow.code, authorizeUrl: flow.authorizeUrl, expiresIn: flow.expiresIn, interval: flow.interval });
+        try { openTab?.(flow.authorizeUrl); } catch (_) {}
         const deadline = now() + flow.expiresIn * 1000;
         let pollMs = Math.max(2000, flow.interval * 1000);
         let transientErrors = 0;
         let lastPollAt = now();
-        while (now() < deadline) {
-            if (signal?.aborted) throw abortError('已取消授权');
-            const remainingMs = Math.min(pollMs, Math.max(100, deadline - now()));
-            await waitPollWindow(remainingMs, { signal, wait, document: doc, lastPollAt });
-            if (signal?.aborted) throw abortError('已取消授权');
-            lastPollAt = now();
-            const polled = await pollOAuthDeviceToken(flow.deviceCode, { signal, origin: flow.origin });
-            if (polled.status === 'approved') {
-                setToken(polled.token);
-                onStatus?.({ status: 'approved' });
-                return polled.token;
+        const emitTick = () => {
+            const left = Math.max(0, Math.ceil((deadline - now()) / 1000));
+            onTick?.(left);
+            return left;
+        };
+        emitTick();
+        const tickTimer = typeof onTick === 'function' && wait === delay ? setInterval(() => { if (!isCancelled()) emitTick(); }, 1000) : null;
+        try {
+            while (now() < deadline) {
+                if (isCancelled()) throw abortError('已取消授权');
+                const remainingMs = Math.min(pollMs, Math.max(100, deadline - now()));
+                await waitPollWindow(remainingMs, { signal, wait, document: doc, lastPollAt });
+                if (isCancelled()) throw abortError('已取消授权');
+                lastPollAt = now();
+                const polled = await pollOAuthDeviceToken(flow.deviceCode, { signal });
+                if (isCancelled()) throw abortError('已取消授权');
+                if (polled.status === 'approved') {
+                    setToken(polled.token);
+                    onStatus?.({ status: 'approved' });
+                    return polled.token;
+                }
+                if (polled.status === 'expired') {
+                    onStatus?.({ status: 'expired' });
+                    throw new Error('授权已过期或被取消，请重新发起授权。');
+                }
+                if (polled.status === 'rate_limited') {
+                    pollMs = Math.min(10000, Math.round(pollMs * 2));
+                    const remainingSeconds = emitTick();
+                    onStatus?.({ status: 'pending', remainingSeconds });
+                    continue;
+                }
+                if (polled.status === 'retryable_error') {
+                    transientErrors++;
+                    if (transientErrors >= 5) throw new Error(polled.message || '网络连接异常，未能获取授权结果。');
+                    pollMs = Math.min(10000, pollMs + 2000);
+                    const remainingSeconds = emitTick();
+                    onStatus?.({ status: 'pending', remainingSeconds });
+                    continue;
+                }
+                transientErrors = 0;
+                const remainingSeconds = emitTick();
+                onStatus?.({ status: 'pending', remainingSeconds });
             }
-            if (polled.status === 'expired') {
-                onStatus?.({ status: 'expired' });
-                throw new Error('授权已过期或被取消，请重新发起授权。');
-            }
-            if (polled.status === 'rate_limited') {
-                pollMs = Math.min(10000, Math.round(pollMs * 1.5));
-                onStatus?.({ status: 'pending', remainingSeconds: Math.max(0, Math.ceil((deadline - now()) / 1000)) });
-                continue;
-            }
-            if (polled.status === 'retryable_error') {
-                transientErrors++;
-                if (transientErrors >= 5) throw new Error(polled.message || '网络连接异常，未能获取授权结果。');
-                continue;
-            }
-            transientErrors = 0;
-            onStatus?.({ status: 'pending', remainingSeconds: Math.max(0, Math.ceil((deadline - now()) / 1000)) });
+            onStatus?.({ status: 'expired' });
+            throw new Error('等待授权超时，请重新点击一键授权。');
+        } finally {
+            if (tickTimer !== null) clearInterval(tickTimer);
         }
-        onStatus?.({ status: 'expired' });
-        throw new Error('等待授权超时，请重新点击一键授权。');
     };
     const syncExternalToken = () => {
+        const latest = getToken();
         const nextIdentity = currentBalanceIdentity();
-        const changed = (balanceIdentity && balanceIdentity !== nextIdentity) || (capabilityIdentity && capabilityIdentity !== nextIdentity) || (!balanceIdentity && Boolean(getToken()));
+        const changed = latest !== knownToken
+            || (balanceIdentity && balanceIdentity !== nextIdentity)
+            || (capabilityIdentity && capabilityIdentity !== nextIdentity)
+            || (!balanceIdentity && Boolean(latest));
         if (!changed) return false;
+        knownToken = latest;
         blocked = null;
         deliveredCache.clear();
         usage = '尚未查询题目';
         resetBalance();
-        if (getToken()) {
+        if (latest) {
             void refreshBalance().catch(() => {});
             void refreshCapabilities().catch(() => {});
         }
         return true;
     };
     return {
-        base, routeState, website: () => legacyBase, oauthClientId: OAUTH_CLIENT_ID,
-        getToken, setToken, isValidToken, syncExternalToken, search, usageLabel: () => usage, resume: () => { blocked = null; },
-        startOAuthDeviceFlow, pollOAuthDeviceToken, authorizeWithOAuth,
+        base, routeState, website: () => OAUTH_WEBSITE, oauthClientId: OAUTH_CLIENT_ID,
+        getToken, setToken, clearToken, isValidToken, syncExternalToken, search, usageLabel: () => usage, resume: () => { blocked = null; },
+        startOAuthDeviceFlow, pollOAuthDeviceToken, authorizeWithOAuth, cancelOAuth,
         refreshBalance, balanceState, balanceLabel, refreshCapabilities, capabilitiesState, capabilitiesLabel,
         onBalanceChange: listener => { balanceListeners.add(listener); return () => balanceListeners.delete(listener); },
+        onUnauthorized: listener => { unauthorizedListeners.add(listener); return () => unauthorizedListeners.delete(listener); },
         health: async () => { const result = await jsonRequest('/api/health', { timeout: 10000 }); return result.status === 200 && result.body?.status === 'ok'; },
         provisionSubmission: () => jsonRequest('/api/submission-tokens/provision', { method: 'POST', token: getToken(), body: {}, timeout: 15000 }),
         submitQuestions: (token, body, idempotencyKey) => jsonRequest('/api/question-submissions', { method: 'POST', token, body, idempotencyKey, timeout: 15000 }),

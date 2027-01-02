@@ -9,13 +9,31 @@ function maskToken(token) {
     return token.length > 12 ? `${token.slice(0, 6)}••••${token.slice(-4)}` : '••••••••';
 }
 
-function createQuestionPanel(context, { title = '题目助手', onConnect, onRefresh, onAiToggle, onAutoNextToggle, onClipboardToggle, onPause, showAutoNext = false, showClipboard = false, hideAccount = false }) {
-    const { document, window, root, bank, settings, answerCache, logoUrl, connect } = context;
+function createQuestionPanel(context, { title = '题目助手', onConnect, onRefresh, onAiToggle, onAutoNextToggle, onClipboardToggle, onPause, onAssistChange, showAutoNext = false, showClipboard = false, hideAccount = false }) {
+    const { document, window, root, bank, settings, answerCache, logoUrl, connect, showMiniDock, hideMiniDock, setMiniDockStatus } = context;
     const panel = element(document, 'aside', { id: 'yixue-question-panel', className: 'yixue-question-panel', 'aria-label': title, 'data-yixue-course-ui': 'true' });
     const titleText = element(document, 'strong', { text: title });
     const header = element(document, 'div', { className: 'yixue-question-header' }, [brand(document, logoUrl, 'yixue-question-mark'), titleText]);
     const body = element(document, 'div', { className: 'yixue-question-body' });
     let minimized = false;
+    let docked = false;
+    const restoreFromDock = () => {
+        if (!docked) return;
+        docked = false;
+        panel.hidden = false;
+        hideMiniDock?.();
+        resize();
+    };
+    const dockToggle = typeof showMiniDock === 'function' ? button(document, '◉', () => {
+        docked = true;
+        panel.hidden = true;
+        showMiniDock({
+            label: `展开 ${title}`,
+            onExpand: restoreFromDock,
+            onAssistChange,
+            status: paused ? 'paused' : 'running',
+        });
+    }, { className: 'yixue-panel-icon yixue-dock-icon', 'aria-label': '收起到悬浮球', title: '收起到吸边悬浮球' }) : null;
     const minimize = button(document, '−', () => {
         minimized = !minimized;
         body.hidden = minimized;
@@ -24,6 +42,7 @@ function createQuestionPanel(context, { title = '题目助手', onConnect, onRef
         minimize.setAttribute('aria-expanded', String(!minimized));
         resize();
     }, { className: 'yixue-panel-icon', 'aria-label': '最小化面板', 'aria-expanded': 'true' });
+    if (dockToggle) header.append(dockToggle);
     header.append(minimize);
 
     const token = element(document, 'span', { className: 'yixue-masked-token', 'data-masked-token': '', text: maskToken(bank.getToken()) });
@@ -237,12 +256,14 @@ function createQuestionPanel(context, { title = '题目助手', onConnect, onRef
             if (!hit) {
                 attentionResolver = null;
                 attentionBanner.hidden = true;
+                if (docked) setMiniDockStatus?.(paused ? 'paused' : 'running');
                 return;
             }
             attentionResolver = typeof onResolve === 'function' ? onResolve : null;
             attentionText.textContent = hit.label || '检测到需要人工处理的验证弹窗，请完成后继续。';
             attentionButton.hidden = !attentionResolver;
             attentionBanner.hidden = false;
+            if (docked) setMiniDockStatus?.('attention');
         },
         log: (message, tone) => appendLog(document, logs, message, tone),
         setSummary(stats = {}) {
@@ -251,7 +272,10 @@ function createQuestionPanel(context, { title = '题目助手', onConnect, onRef
             if (!hideAccount && bank.usageLabel) usageLine.textContent = bank.usageLabel();
         },
         isPaused: () => paused,
-        setPaused,
+        setPaused: async (value, opts) => {
+            await setPaused(value, opts);
+            if (docked) setMiniDockStatus?.(paused ? 'paused' : 'running');
+        },
         waitIfPaused(signal) {
             if (signal?.aborted) return Promise.reject(signal.reason || new window.DOMException('操作已取消', 'AbortError'));
             if (!paused || destroyed) return Promise.resolve();
@@ -267,6 +291,7 @@ function createQuestionPanel(context, { title = '题目助手', onConnect, onRef
             if (destroyed) return;
             destroyed = true;
             paused = false;
+            if (docked) { docked = false; hideMiniDock?.(); }
             for (const resume of [...pauseWaiters]) resume();
             unsubscribe();
             productInfo.destroy();

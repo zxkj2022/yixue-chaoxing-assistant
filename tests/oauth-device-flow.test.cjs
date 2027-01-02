@@ -36,11 +36,11 @@ function createBankFixture(handler) {
     return { bank, values, requests, wait };
 }
 
-test('OAuth Device Flow sends client_id, backs off on 429, saves approved token, and keeps device_code in memory only', async () => {
+test('OAuth Device Flow sends client_id to api.sanzwk.com, accepts tk.sanzwk.com/authorize, backs off on 429, saves approved token, and keeps device_code in memory only', async () => {
     const issuedToken = 'ys_' + 'a'.repeat(40);
     let polls = 0;
     const f = createBankFixture(req => {
-        if (req.url.endsWith('/api/v1/oauth/device-code')) {
+        if (req.url === 'https://api.sanzwk.com/api/v1/oauth/device-code') {
             return {
                 status: 200,
                 body: {
@@ -52,7 +52,7 @@ test('OAuth Device Flow sends client_id, backs off on 429, saves approved token,
                 },
             };
         }
-        if (req.url.includes('/api/v1/oauth/token?device_code=ephemeral_poll_handle_001')) {
+        if (req.url === 'https://api.sanzwk.com/api/v1/oauth/token?device_code=ephemeral_poll_handle_001') {
             polls++;
             if (polls === 1) return { status: 200, body: { status: 'pending' } };
             if (polls === 2) return { status: 429, body: { detail: 'rate limited' } };
@@ -63,9 +63,11 @@ test('OAuth Device Flow sends client_id, backs off on 429, saves approved token,
 
     const openedTabs = [];
     const openedEvents = [];
+    const ticks = [];
     const token = await f.bank.authorizeWithOAuth({
         openTab: url => openedTabs.push(url),
         onOpened: info => openedEvents.push(info),
+        onTick: sec => ticks.push(sec),
         wait: f.wait,
     });
 
@@ -74,28 +76,31 @@ test('OAuth Device Flow sends client_id, backs off on 429, saves approved token,
     assert.equal(f.values.get('shenchanranToken'), issuedToken);
     assert.deepEqual(openedTabs, ['https://tk.sanzwk.com/authorize?code=ABCD-2345']);
     assert.equal(openedEvents[0].code, 'ABCD-2345');
+    assert.ok(ticks.length >= 2 && ticks[0] === 300);
 
     const startReq = f.requests[0];
     assert.equal(startReq.method, 'POST');
     assert.deepEqual(JSON.parse(startReq.data), { client_id: 'app_ys_dcb264a867e45f67' });
     assert.equal(startReq.headers['X-Yisou-Client'], undefined);
+    assert.equal(startReq.headers['X-Request-ID'], undefined);
     for (const val of f.values.values()) {
         assert.ok(!String(val || '').includes('ephemeral_poll_handle_001'));
     }
 });
 
-test('OAuth Device Flow rejects untrusted authorize_url hosts and handles expired status', async () => {
-    const untrusted = createBankFixture(() => ({
-        status: 200,
-        body: {
-            device_code: 'dc1',
-            code: 'TEST-0001',
-            authorize_url: 'https://other.example.org/authorize?code=TEST-0001',
-            expires_in: 300,
-            interval: 2,
-        },
-    }));
-    await assert.rejects(() => untrusted.bank.authorizeWithOAuth({ wait: untrusted.wait }), /授权地址或授权码无效/);
+test('OAuth Device Flow rejects untrusted authorize_url hosts, api.sanzwk.com web path, or missing code, and handles expired status', async () => {
+    for (const badUrl of [
+        'https://other.example.org/authorize?code=TEST-0001',
+        'https://api.sanzwk.com/authorize?code=TEST-0001',
+        'https://tk.sanzwk.com/login?code=TEST-0001',
+        'https://tk.sanzwk.com/authorize',
+    ]) {
+        const untrusted = createBankFixture(() => ({
+            status: 200,
+            body: { device_code: 'dc1', code: 'TEST-0001', authorize_url: badUrl, expires_in: 300, interval: 2 },
+        }));
+        await assert.rejects(() => untrusted.bank.authorizeWithOAuth({ wait: untrusted.wait }), /授权地址或授权码无效/);
+    }
 
     const expired = createBankFixture(req => {
         if (req.url.endsWith('/api/v1/oauth/device-code')) {
@@ -109,39 +114,69 @@ test('OAuth Device Flow rejects untrusted authorize_url hosts and handles expire
     await assert.rejects(() => expired.bank.authorizeWithOAuth({ wait: expired.wait }), /已过期或被取消/);
 });
 
-test('OAuth Device Flow falls back automatically from api.sanzwk.com 404 to tk.sanzwk.com and polls on the same origin', async () => {
+test('OAuth Device Flow supports CORS fetch fallback with strict minimal headers when GM_xmlhttpRequest is unavailable', async () => {
     const issuedToken = 'ys_' + 'f'.repeat(40);
-    const f = createBankFixture(req => {
-        if (req.url === 'https://api.sanzwk.com/api/v1/oauth/device-code') {
-            return { status: 404, body: '<html>404 Not Found</html>' };
-        }
-        if (req.url === 'https://tk.sanzwk.com/api/v1/oauth/device-code') {
+    const values = new Map();
+    const fetchCalls = [];
+    let clock = 50000;
+    const bank = createQuestionBankClient({
+        getValue: (k, f) => (values.has(k) ? values.get(k) : f),
+        setValue: (k, v) => values.set(k, v),
+        deleteValue: k => values.delete(k),
+        now: () => clock,
+        fetchImpl: async (url, init) => {
+            fetchCalls.push({ url, init });
+            if (url === 'https://api.sanzwk.com/api/v1/oauth/device-code') {
+                return {
+                    status: 200,
+                    text: async () => JSON.stringify({
+                        device_code: 'dc-fetch-001',
+                        code: 'CORS-9988',
+                        authorize_url: 'https://tk.sanzwk.com/authorize?code=CORS-9988',
+                        expires_in: 300,
+                        interval: 2,
+                    }),
+                };
+            }
             return {
                 status: 200,
-                body: {
-                    device_code: 'dc-tk-fallback',
-                    code: 'TK20-2601',
-                    authorize_url: 'https://tk.sanzwk.com/authorize?code=TK20-2601',
-                    expires_in: 300,
-                    interval: 2,
-                },
+                text: async () => JSON.stringify({ status: 'approved', token: issuedToken }),
             };
-        }
-        if (req.url === 'https://tk.sanzwk.com/api/v1/oauth/token?device_code=dc-tk-fallback') {
-            return { status: 200, body: { status: 'approved', token: issuedToken } };
-        }
-        return { status: 404, body: {} };
+        },
     });
-    const token = await f.bank.authorizeWithOAuth({ wait: f.wait });
+    const token = await bank.authorizeWithOAuth({ wait: async ms => { clock += ms; } });
     assert.equal(token, issuedToken);
-    assert.equal(f.requests.map(r => r.url).join('\n'), [
-        'https://api.sanzwk.com/api/v1/oauth/device-code',
-        'https://tk.sanzwk.com/api/v1/oauth/device-code',
-        'https://tk.sanzwk.com/api/v1/oauth/token?device_code=dc-tk-fallback',
-    ].join('\n'));
+    assert.equal(fetchCalls.length, 2);
+    assert.equal(fetchCalls[0].init.mode, 'cors');
+    assert.equal(fetchCalls[0].init.credentials, 'omit');
+    assert.deepEqual(Object.keys(fetchCalls[0].init.headers).sort(), ['Accept', 'Content-Type']);
+    assert.deepEqual(Object.keys(fetchCalls[1].init.headers).sort(), ['Accept']);
 });
 
-test('syncExternalToken picks up token written by another tab and triggers balance refresh', async () => {
+test('HTTP 401 auto-clears revoked token when clearOnUnauthorized is enabled and notifies listeners', async () => {
+    const values = new Map([['shenchanranToken', 'ys_' + 'e'.repeat(40)]]);
+    const deleted = [];
+    const events = [];
+    const bank = createQuestionBankClient({
+        getValue: (k, f) => (values.has(k) ? values.get(k) : f),
+        setValue: (k, v) => values.set(k, v),
+        deleteValue: k => { deleted.push(k); values.delete(k); },
+        clearOnUnauthorized: true,
+        request: details => {
+            queueMicrotask(() => details.onload({ status: 401, finalUrl: details.url, responseText: JSON.stringify({ detail: 'revoked' }) }));
+            return { abort() {} };
+        },
+    });
+    bank.onUnauthorized(info => events.push(info));
+    const res = await bank.search({ title: '测试题干', options: ['A', 'B'], type: 'single' });
+    assert.equal(res.fatal, true);
+    assert.equal(bank.getToken(), '');
+    assert.deepEqual(deleted, ['shenchanranToken']);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].cleared, true);
+});
+
+test('syncExternalToken picks up both cross-tab bind and cross-tab unbind', async () => {
     const externalToken = 'ys_' + 'b'.repeat(40);
     const f = createBankFixture(req => {
         if (req.url.endsWith('/api/v1/balance')) {
@@ -154,13 +189,19 @@ test('syncExternalToken picks up token written by another tab and triggers balan
     assert.equal(f.bank.syncExternalToken(), true);
     await new Promise(r => setTimeout(r, 20));
     assert.equal(f.bank.balanceState().data?.points, 88);
+
+    // Cross-tab unbind
+    f.values.delete('shenchanranToken');
+    assert.equal(f.bank.syncExternalToken(), true);
+    assert.equal(f.bank.getToken(), '');
+    assert.equal(f.bank.balanceState().data, null);
 });
 
 let browser;
 before(async () => { browser = await launchBrowser(chromium); });
 after(async () => { await browser?.close(); });
 
-test('Token dialog displays OAuth one-click button and manual input simultaneously and auto-saves on approval', async t => {
+test('Token dialog displays OAuth one-click button, tk.sanzwk.com link, countdown, unbind action, and auto-saves on approval', async t => {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' });
     page.setDefaultTimeout(6000);
     t.after(() => page.close());
@@ -180,6 +221,7 @@ test('Token dialog displays OAuth one-click button and manual input simultaneous
         const bank = createBank({
             getValue: (k, f) => (values.has(k) ? values.get(k) : f),
             setValue: (k, v) => values.set(k, v),
+            deleteValue: k => values.delete(k),
             request: details => {
                 setTimeout(() => {
                     if (details.url.endsWith('/api/v1/oauth/device-code')) {
@@ -238,8 +280,19 @@ test('Token dialog displays OAuth one-click button and manual input simultaneous
         const codeText = shadow.querySelector('.yx-oauth-code')?.textContent || '';
         const token = await flight;
         const dialogClosed = !shadow.querySelector('#yixue-token-dialog');
+
+        // Reopen dialog when token is saved and test unbind button
+        const flight2 = ui.requestApiToken();
+        await new Promise(r => setTimeout(r, 30));
+        const unbindBtn = shadow.querySelector('#yixue-unbind-token');
+        const hasUnbind = Boolean(unbindBtn);
+        unbindBtn?.click();
+        const afterUnbindToken = bank.getToken();
+        shadow.querySelector('.yx-close')?.click();
+        await flight2;
+
         ui.destroy();
-        return { bothVisible, codeText, token, issued, openedUrls, dialogClosed, points: bank.balanceState().data?.points };
+        return { bothVisible, codeText, token, issued, openedUrls, dialogClosed, points: bank.balanceState().data?.points, hasUnbind, afterUnbindToken };
     });
 
     assert.equal(result.bothVisible, true);
@@ -247,5 +300,6 @@ test('Token dialog displays OAuth one-click button and manual input simultaneous
     assert.equal(result.token, result.issued);
     assert.deepEqual(result.openedUrls, ['https://tk.sanzwk.com/authorize?code=UI99-8877']);
     assert.equal(result.dialogClosed, true);
-    assert.equal(result.points, 520);
+    assert.equal(result.hasUnbind, true);
+    assert.equal(result.afterUnbindToken, '');
 });
